@@ -22,46 +22,63 @@ different protocol and is not supported.
 
 The protocol subset follows [printable](https://github.com/cicloid/printable)
 (validated on an X6h and an MX06). It has not been verified on badge hardware
-yet; the assumptions are listed in the repository's `error.md`.
+yet.
 
 ## Menu
 
 A multi-level menu: a top menu opens the **Print**, **Printer** and **Settings**
-submenus (back = the plugin list key).
+submenus (back = the plugin list key) and offers **Cancel print** while a print
+runs.
 
 - **Print**
-  - **Own vCard** / **Received vCard** — as Text, QR or Text + QR (the QR carries
+  - **Own vCard** / **Received vCard**: as Text, QR or Text + QR (the QR carries
     the full vCard).
-  - **QR code** — free T9 text or URL (max 128 chars). `http(s)://` inputs stay
+  - **QR code**: free T9 text or URL (max 128 chars). `http(s)://` inputs stay
     unchanged, a bare `example.org/path` becomes `https://example.org/path`,
     anything else is plain text. The composed image can also be saved to vFAT as
     JPG or sent to another badge (`image/jpeg`, ≤ 4 KiB).
-  - **File** — PNG/JPG (host-decoded, scaled to 384 px, dithered) and .txt/.md
+  - **File**: PNG/JPG (host-decoded, scaled to 384 px, dithered) and .txt/.md
     (word-wrapped with the on-device fonts, printed page by page) from the
     plugin's vFAT folder.
 - **Printer**
-  - **Scan printers** — see [Discovery](#discovery) below.
-  - **Print server** — toggle the network print server (opt-in background; shows
+  - **Scan printers**: see [Discovery](#discovery) below.
+  - **Print server**: toggle the network print server (opt-in background; shows
     the badge URL and port when enabled). See [Print server](#print-server).
-- **Settings** — thermal energy, feed speed (the dominant darkness knob: a
+- **Settings**: thermal energy, feed speed (the dominant darkness knob: a
   smaller divisor feeds faster and prints lighter), BLE chunk size, paper feed,
   server port, body font (FreeMonoBold 9pt or compact 6x8), row compression
   (0xBF RLE, off by default because it is unverified on hardware), forget
   printer.
+- **Cancel print**: listed while a print runs (scan for its printer, connect
+  or transfer, also a network, serial or `thermo_print` job): stops it, drops
+  the printer link and the rest of the job. A `thermo_print` job reports an
+  error to its caller.
 
 A JPEG received over the badge message bus (`image/jpeg`) is scaled to the
-print width and offered for printing.
+print width and offered for printing (print, save or send on) while the plugin
+is open. When the transfer reaches the plugin in the background, the JPEG is
+saved as `received_<seconds>.jpg` in the vFAT folder and listed under
+**Print → File**. Data that does not start with the JPEG marker is refused.
+
+Toasts and messages show only while the plugin is open. A print that runs in
+the background (network, serial or `thermo_print` job, or one you left) shows
+nothing; its result goes to the network client, the serial reply or the
+calling plugin. While a transfer runs the plugin stays loaded, so leaving it
+does not cut the page.
 
 ## Print server
 
 Enable **Printer → Print server** to accept print jobs over the network (TCP,
-default port 9100, configurable in Settings) and over USB serial. WiFi is
-optional — the listener binds regardless; connect WiFi for network clients.
-Enabling it opts the plugin into background residency (`host_set_resident`), so
-it keeps serving after you leave the view; disabling it (or "Stop background" in
-the plugin list `[3]` menu) frees it. With the server enabled the plugin also
-autoloads after a reboot (`autoload` capability) and brings the listener back
-up. The badge does all rendering.
+default port 9100, configurable in Settings). Serial jobs (below) do not need
+the server. WiFi is optional; the listener binds regardless; connect WiFi for network clients.
+The server is off until you switch it on here. Enabling it stores the setting
+once the listener runs, holds WiFi and opts the plugin into background
+residency (`host_set_resident`), so it keeps serving after you leave the view;
+disabling it gives up the WiFi hold and the residency ("Stop background" in the
+plugin list `[3]` menu stops it until the next boot). Only with the server
+enabled does the plugin stay loaded after a reboot (`autoload` capability) and
+bring the listener back up; otherwise the boot load ends right after
+`plugin_init` without a listener or WiFi hold. The badge does all rendering.
 
 Network print jobs use the **PJ wire frame**:
 
@@ -70,15 +87,31 @@ Network print jobs use the **PJ wire frame**:
 type 0 = text/plain UTF-8   1 = image PNG/JPEG (scaled+dithered)   2 = raster (TP body)
 ```
 
-The server answers `OK\n` once the job is parsed and queued — it does not mean
-the print finished — and `ERR\n` on a malformed/oversized job or while another
-print is running. Jobs are capped at 128 KiB and 2048 rows; one connection is
-served per tick with a 5 s budget. The listener is unauthenticated: anyone on
-the network can print.
+The server answers `OK\n` once the job is parsed and queued (not when the
+print has finished), and `ERR\n` on a malformed or oversized job or one that
+cannot be rendered, while a print or a printer scan runs, or when no printer
+is saved (a network job never scans for one). Jobs are capped at 128 KiB; raster and image jobs at 2048 rows, text jobs
+at the limits below. One connection is served at a time with a 1 s budget,
+and the next one is taken 1 s later, so a stream of connections leaves the
+other plugins time to run; a client that cannot send its job within 1 s gets
+`ERR` and sends again. The
+listener is unauthenticated: anyone on the network can print, and image job
+payloads go unchecked to the firmware image decoder.
 
 Serial is line-based (`PLUGIN CMD`, text only, no PJ frame):
 `PLUGIN CMD thermo_printer text <your text>` or, after staging a file via
-`VFAT RECEIVE`, `PLUGIN CMD thermo_printer file <name>`.
+`VFAT RECEIVE`, `PLUGIN CMD thermo_printer file <name>`. The plugin replies
+`| queued` and `OK` once the job is queued (not printed), or
+`| rejected: ...` and `ERR handler -7` (`HOST_ERR_BUSY`) when the printer is
+busy, no printer is saved while the plugin is not open, the file is unreadable
+or there is nothing to print. An empty or unknown command replies
+`| usage: text <text> | file <name>` and `ERR handler -2` and prints nothing.
+A `.txt`/`.md` file prints from its first 16 KiB.
+
+Text jobs (network, serial, files, `thermo_print`) print at most two pages of
+1200 rows each (about 30 cm): at most 16 KiB of text and 200 lines are laid
+out, and what does not fit on two pages is cut. Blank lines at the bottom of a
+page are dropped, a NUL byte prints as a space.
 
 The companion client is [`tools/print_cmd.py`](../../tools/print_cmd.py):
 
@@ -90,18 +123,25 @@ tools/print_cmd.py --serial --text "Ticket 42" --pin 0000
 
 ## Discovery
 
-No BLE bonding or pairing — the cat printers expose an open GATT service. A
+No BLE bonding or pairing: the cat printers expose an open GATT service. A
 printer is found in one of two ways:
 
 - **Scan printers** runs a repeating background scan while the screen is open:
   the list starts empty ("scanning…") and grows as printers are discovered,
   re-scanning every few seconds. Selecting one stores its address in NVS
-  (`plg_printer`); the scan stops on selection, on leaving the screen, or when
+  (`plg_thermo_prin`); the scan stops on selection, on leaving the screen, or when
   another menu action is chosen.
-- **Printing without a saved printer** runs a one-shot scan and automatically
-  connects to the strongest known printer, saving it.
+- **Printing without a saved printer** from the badge while the plugin is open
+  (menu, file, serial command, a `thermo_print` job) runs a one-shot scan,
+  connects to the strongest known printer, saves it and names it in a toast
+  ("Printer: GB01 A1B2"). Network jobs and prints while the plugin is in the
+  background never scan: they need a saved printer.
 
-Later prints connect straight to the saved address (no re-scan). After
+Later prints connect straight to the saved address (no re-scan). Each print
+connects afresh and drops the link when it is done. The saved
+printer is never replaced automatically: when it cannot be reached the print
+fails ("Print failed"). After changing printers use **Scan printers** or
+**Forget printer**. After
 connecting, the plugin discovers the service (`0000ae30`), resolves the TX
 (`0000ae01`, write without response) and RX (`0000ae02`, notify)
 characteristics, subscribes to RX, then streams the job. A failed print drops
@@ -118,7 +158,8 @@ let payload = build_job_payload(384, height, stride, &rows);
 feature::use_ext_feature("thermo_print", &payload, ACT_PRINT_STATUS)?;
 ```
 
-A job payload is either a raster or plain text (max 32 KiB total).
+A job payload is either a raster or plain text (max 32 KiB total). Text jobs
+follow the page and length limits of the serial section.
 
 Raster job v1:
 
@@ -133,7 +174,7 @@ Raster job v1:
 | 10     | u16 LE | reserved = 0                   |
 | 12     | bytes  | rows[height][stride], MSB-first, set bit = black |
 
-Text job v1 — this plugin word-wraps against the configured body font and
+Text job v1: this plugin word-wraps against the configured body font and
 prints page by page, so a caller needs no surface, font or layout code:
 
 | Offset | Type   | Value                          |
@@ -168,15 +209,17 @@ service `0000ae30-…`, TX write `0000ae01`, RX notify `0000ae02`, frames
 init `0x00`). A job is `0xBD` speed, `0xAF` energy, `0xBE 01` apply, one blank
 lead row, the rows as `0xA2` (48 bytes, LSB-first; `0xBF` RLE only when
 enabled in Settings), then `0xA1` feed. Rows are framed on the fly and go out in MTU-sized chunks, one
-per tick; the printer's `0xAE` BufferFull/Ready notifications pause and resume
-the stream, and a write with response gates every 8 chunks when the
-characteristic supports it.
+per tick; the printer's `0xAE` BufferFull/Ready notifications on the RX
+characteristic pause and resume the stream (notifications from other handles
+are ignored), and a write with response gates every 8 chunks when the
+characteristic supports it. A transfer that has no accepted write for 30 s
+fails ("Print failed") and frees the printer for the next job.
 
 ## Capabilities
 
 `ble`, `vcard`, `vfat`, `wifi`, `net_listen`, `background`, `autoload`,
 `provides: ["thermo_print"]`, `message_types: ["image/jpeg"]`,
-`nvs_namespace: "plg_printer"`. Requires host API level 0.8.
+`nvs_namespace: "plg_thermo_prin"`. Requires host API level 0.9.
 
 ## Building
 

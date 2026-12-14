@@ -4,8 +4,6 @@
 //! gets an `https://` prefix; everything else is treated as plain text and
 //! never modified.
 
-#![allow(dead_code)]
-
 use alloc::format;
 use alloc::string::String;
 
@@ -101,10 +99,6 @@ mod tests {
         assert_eq!(normalize("org."), text("org."));
         assert_eq!(normalize("-bad.org"), text("-bad.org"));
         assert_eq!(normalize(""), text(""));
-    }
-
-    #[test]
-    fn whitespace_inside_is_text() {
         assert_eq!(normalize("exa mple.org"), text("exa mple.org"));
     }
 }

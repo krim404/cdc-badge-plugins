@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "author": "krim",
   "icon": "info",
-  "host_api_level_min": "0.7",
-  "linear_memory_kb": 64,
+  "host_api_level_min": "0.9",
+  "linear_memory_kb": 192,
   "i18n": {
     "default_language": "en",
     "meta": {
@@ -16,9 +16,6 @@
       }
     },
     "strings": {
-      "press_y_to_toggle": {
-        "en": "Press Y to toggle."
-      },
       "led_on": {
         "en": "LED on"
       },

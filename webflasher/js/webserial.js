@@ -1,6 +1,9 @@
 // Thin wrapper around the Web Serial API. Handles connect, line-buffered
 // reads, and writing strings/bytes to a chosen port.
 
+// Unread lines kept for readLine(); older ones are dropped.
+const MAX_QUEUED_LINES = 256;
+
 export class SerialLink {
   constructor() {
     this.port = null;
@@ -48,6 +51,11 @@ export class SerialLink {
     await this.write(line + "\n");
   }
 
+  // Drops every received line nobody has read yet.
+  clearInput() {
+    this._lineQueue = [];
+  }
+
   async readLine(timeoutMs = 5000) {
     if (this._lineQueue.length > 0) {
       return this._lineQueue.shift();
@@ -81,6 +89,7 @@ export class SerialLink {
             this._lineResolvers.shift()(line);
           } else {
             this._lineQueue.push(line);
+            if (this._lineQueue.length > MAX_QUEUED_LINES) this._lineQueue.shift();
           }
         }
       } catch {

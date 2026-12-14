@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "author": "krim",
   "icon": "battery",
-  "host_api_level_min": "0.7",
-  "linear_memory_kb": 64,
+  "host_api_level_min": "0.9",
+  "linear_memory_kb": 192,
   "i18n": {
     "default_language": "en",
     "meta": {
@@ -12,7 +12,7 @@
         "en": "Battery Widget"
       },
       "description": {
-        "en": "Shows live battery state from the host Power API."
+        "en": "Shows the battery state from the host Power API."
       }
     },
     "strings": {}

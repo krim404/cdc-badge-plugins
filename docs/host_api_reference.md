@@ -13,40 +13,51 @@ The current level constants and packed value live in
 plugin declares the minimum it needs in `meta.json`:
 
 ```json
-"host_api_level_min": "0.8"
+"host_api_level_min": "0.9"
 ```
 
-The host loads the plugin only if `plugin_major == host_major && plugin_minor <= host_minor`. Pre-1.0, treat any minor bump as potentially breaking - rebuild your plugin against the new SDK.
+The host loads the plugin only if `plugin_major == host_major && plugin_minor <= host_minor`. A plugin with a lower minor loads unchanged; the permission page before its first start warns that it targets an older level. Pre-1.0, treat any minor bump as potentially breaking - rebuild your plugin against the new SDK.
 
 ## Function families
 
 - **Logging** - `host_log`, `host_log_hex`
 - **Time** - `host_uptime_ms`, `host_unix_time`, `host_local_time`, `host_timezone_offset`
+- **Alarms** - `host_alarm_add_once(unix_time, label)` and `host_alarm_add_repeat(hour, minute, day_mask, label)` return an alarm id; `host_alarm_remove(id)`, `host_alarm_clear()` and `host_alarm_list(out, count)` act on the plugin's own alarms only. The firmware stores the alarms and rings them (frontlight blinks, alarm view with time and label, also on the locked badge) whether the plugin is loaded or not; the plugin is not notified. The user and all plugins share one pool of 64 alarms (`HOST_ALARM_MAX`); adding to a full pool fails with `HOST_ERR_NO_MEMORY`. Labels keep 32 printable characters. Adding fails with `HOST_ERR_BUSY` while the clock is not set. Uninstalling the plugin deletes its alarms. Requires `alarm: true`.
 - **Power** - `host_battery_mv/pct`, `host_charge_status`, `host_is_*`
 - **Crypto** - SHA256, HMAC-SHA256, AES-GCM, Base32/64/Hex, Random
 - **SecureElement** - R-Memory, ECC keys, ECDSA / EdDSA signing
-- **HTTP** - streamed open/perform/read/close
+- **HTTP** - open/perform/read/close with the whole body (at most 1 MiB) buffered by the host; `host_http_perform` succeeds only for a complete response, `host_http_status` keeps the status after a failure, and redirects outside the same origin are returned (`host_http_location` gives their target)
 - **Socket** - generic outbound TCP client connect/read/write/close
 - **Net listener** - inbound TCP server (`host_net_listen/accept/close`, `net_listen` capability); accepted connections reuse the socket read/write/close API
 - **WiFi** - request/release, info, scan
 - **BLE** - GATT server registration, GATT client read/write/notify
-- **NVS** - typed key/value, per-plugin namespace
-- **UI** - push pre-built views (toast, list, confirm, T9 input, ...)
-- **Canvas** - plugin-drawn view (`host_view_canvas_*`): draw primitives, inline widgets, and named elements (`host_view_canvas_elem_begin/end/set_offset/move/show/remove`) that group draw calls so they can be moved, hidden or removed per frame for animations without rebuilding the display list. No capability.
+- **NVS** - typed key/value, per-plugin namespace, within the [storage limits](capabilities.md#storage-limits)
+- **vFAT files** - private folder `/vfat/data/<id>/` (`host_fs_*`, `vfat` capability), within the [storage limits](capabilities.md#storage-limits)
+- **UI** - push pre-built views (toast, list, confirm, T9 input, ...); `host_ui_view_image` (PNG/JPEG, at most 512 KiB) and `host_ui_view_markdown` (first 64 KiB shown) need no capability, `host_fs_view_image` and `host_fs_view_markdown` show a file of the plugin folder (`vfat`), `host_browser_open` opens a URL in the badge browser (`http`). Markdown links follow the [link rule](capabilities.md#display-rules)
+- **Canvas** - plugin-drawn view (`host_view_canvas_*`): draw primitives, inline widgets, and named elements (`host_view_canvas_elem_begin/end/set_offset/move/show/remove`) that group draw calls so they can be moved, hidden or removed per frame for animations without rebuilding the display list; frame sequences (`host_frames_set/play/skip/stop/state`) play up to 16 1-bpp frames as a flip-book paced and refreshed by the firmware, with `EVENT_FRAMES_DONE` at the final frame. No capability.
 - **Low-level GFX** - opt-in via capability
 - **I18n** - manifest-based lookups, runtime registration
 - **EventBus** - subscribe, publish module events
 - **Keypad** - poll/consume, primary input comes through `plugin_on_button`
 - **System info** - feature flags, firmware version
-- **Command channel** - `host_cmd_consume` pulls a host-forwarded command string (paired with the optional `plugin_on_cmd` export)
-- **Message transfer** - `host_msg_register_handler` / `host_msg_consume` receive a typed payload (MIME + bytes) from a nearby badge after the local user consents; `host_msg_send_interactive` pushes one via the firmware-owned peer picker. The `flags` argument takes `HOST_MSG_FLAG_PERSIST` to remember the pairing for the session, so repeated sends to the same peer skip the confirmation prompt. Requires `ble` + `message_types`.
+- **Command channel** - `host_cmd_consume` pulls a host-forwarded command string (paired with the optional `plugin_on_cmd` export); `host_cmd_reply(data, len)` appends UTF-8 text to the reply the caller receives. Both work only inside `plugin_on_cmd` (`HOST_ERR_BUSY` elsewhere); the reply holds up to `HOST_CMD_REPLY_MAX` (4096) bytes per command (`HOST_ERR_NO_MEMORY` beyond, the reply is marked truncated). The return value of `plugin_on_cmd` is reported to the caller: `0` success, a negative `HOST_ERR_*` code failure. See [Command replies](plugin_lifecycle.md#command-replies).
+- **Message transfer** - `host_msg_register_handler` / `host_msg_consume` receive a typed payload (MIME + bytes) from a nearby badge after the local user consents; `host_msg_send_interactive` pushes one via the firmware-owned peer picker. The `flags` argument takes `HOST_MSG_FLAG_PERSIST` to remember the peer for the session: this badge then accepts that peer's offers without its consent prompt while unlocked; every send still confirms the numeric comparison and no pairing key is stored. Requires `ble` + `message_types`.
 - **External features** - `host_ext_feature_use(name, payload, status_action)` invokes a named feature (e.g. `thermo_print`) provided by another installed plugin: the provider is switched to the foreground ("Open with"), receives its registered handler action and pulls the payload with `host_ext_feature_consume`; it reports the outcome once via `host_ext_feature_result`, which fires the caller's status action - only while the caller is still loaded (declare `background: true` to survive the handoff). No provider installed shows a firmware modal and returns `HOST_ERR_NOT_FOUND`. Providers declare `provides: [...]` and register with `host_ext_feature_register_handler` in `plugin_init`. Payload cap 32 KiB.
 - **vCard store** - `host_vcard_get_own` / `host_vcard_set_own` plus `host_vcard_received_{count,get,display,add,update,delete}` (sorted positions, re-sorted after writes). Requires `vcard: true`.
 - **QR encoding** - `host_qr_measure` / `host_qr_render_bitmap` encode text into a packed 1-bpp raster (MSB-first, set bit = black). No capability.
 - **Image decoding** - `host_image_info` / `host_image_render` decode PNG/JPEG bytes, scale to a target width and dither to the same packed 1-bpp layout. No capability.
 - **Offscreen surfaces** - `host_surface_create` + `host_surface_draw_*` compose 1-bpp images of arbitrary size (up to 64 KiB pixel data, 2 per plugin) with the canvas primitives incl. `host_surface_measure_text`; export packed rows via `host_surface_export` or a grayscale JPEG via `host_surface_export_jpg`. No capability.
 - **BLE central additions** - `host_ble_get_mtu` (usable ATT payload), `host_ble_on_write_complete` (per-write completion action for chunk pacing), `host_ble_subscribe_char` (subscribe by value handle; the host resolves the CCCD via descriptor discovery).
-- **Lifecycle** - `host_set_resident(bool)` opts a `background`/`autoload` plugin into staying resident (the capability alone is only permission - **breaking change**: call it in `plugin_init` for autoload, or while running for background, or the plugin is unloaded). Resident background plugins are stoppable from the plugin list `[3]` menu.
+- **Lifecycle** - `host_set_resident(bool)` opts a `background`/`autoload` plugin into staying resident (the capability alone is only permission: call it in `plugin_init` for autoload, or while running for background, or the plugin is unloaded). Resident background plugins are stoppable from the plugin list `[3]` menu.
+
+## Not exported
+
+No host function exists for the badge PIN and its counters, BLE bond
+management, charger control, deep sleep or HID report emission, whatever a
+manifest declares. Related plugin functions stay on the safe side of these
+areas: `host_ui_push_pin_entry` is a PIN entry the plugin checks itself, the
+power functions only read the battery and charge state, and
+`host_set_sleep_inhibit` only holds off light sleep.
 
 ## Return codes
 

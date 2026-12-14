@@ -10,7 +10,9 @@
       "need_url": "Erst die Druck-URL setzen",
       "no_wifi": "Kein WLAN",
       "http_failed": "Abruf fehlgeschlagen",
-      "print_failed": "Druck fehlgeschlagen"
+      "print_failed": "Druck fehlgeschlagen",
+      "empty_text": "Nichts zu drucken",
+      "print_timeout": "Keine Antwort vom Drucker"
     }
   }
 }

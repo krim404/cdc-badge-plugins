@@ -10,11 +10,14 @@
 //! Sprites live in the canvas: they are freed when the canvas view is popped
 //! or cleared, and creating them requires an open canvas.
 //!
+//! Only the foreground plugin of an unlocked badge has a canvas: for any
+//! other caller every call of this module returns `Err(Error::NotFound)`.
+//!
 //! ```ignore
 //! let walker = sprite::Sprite::from_sheet(16, 16, 4, &sheet)?;
 //! canvas::elem_begin(ELEM_WALKER)?;
 //! canvas::draw_sprite(0, 40, walker.handle())?;
-//! canvas::elem_end();
+//! canvas::elem_end()?;
 //! walker.play(sprite::Mode::Loop, 200, sprite::REPEAT_FOREVER, 0)?;
 //! ```
 
@@ -69,7 +72,15 @@ impl Sprite {
     /// `sheet` holds `frame_count` frames of `w x h` stacked vertically,
     /// rows byte-padded, MSB first.
     pub fn from_sheet(w: u16, h: u16, frame_count: u16, sheet: &[u8]) -> Result<Sprite> {
-        let rc = unsafe { ffi::host_sprite_create(w, h, frame_count, sheet.as_ptr(), sheet.len()) };
+        let rc = unsafe {
+            ffi::host_sprite_create(
+                w,
+                h,
+                frame_count,
+                sheet.as_ptr(),
+                crate::len_u32(sheet.len())?,
+            )
+        };
         if rc <= 0 {
             return Err(Error::from_code(rc));
         }
@@ -108,7 +119,12 @@ impl Sprite {
     ///        into `frame_h`-tall frames.
     pub fn from_image(data: &[u8], target_w: u16, frame_h: u16) -> Result<Sprite> {
         let rc = unsafe {
-            ffi::host_sprite_create_from_image(data.as_ptr(), data.len(), target_w, frame_h)
+            ffi::host_sprite_create_from_image(
+                data.as_ptr(),
+                crate::len_u32(data.len())?,
+                target_w,
+                frame_h,
+            )
         };
         if rc <= 0 {
             return Err(Error::from_code(rc));
@@ -127,7 +143,9 @@ impl Sprite {
     /// Mask bit set = pixel painted (black or white per the data bit), unset
     /// = transparent; overrides [`FLAG_OPAQUE`].
     pub fn set_mask(&self, mask: &[u8]) -> Result<()> {
-        check(unsafe { ffi::host_sprite_set_mask(self.handle, mask.as_ptr(), mask.len()) })
+        check(unsafe {
+            ffi::host_sprite_set_mask(self.handle, mask.as_ptr(), crate::len_u32(mask.len())?)
+        })
     }
 
     /// \brief Replace the flag set (`FLAG_OPAQUE | FLAG_FLIP_H | FLAG_FLIP_V`).
@@ -150,8 +168,9 @@ impl Sprite {
     /// \brief Per-frame durations in ms (`ms.len()` must equal the frame
     ///        count); an empty slice reverts to the global playback duration.
     pub fn set_frame_durations(&self, ms: &[u16]) -> Result<()> {
+        let count = u16::try_from(ms.len()).map_err(|_| Error::InvalidArg)?;
         check(unsafe {
-            ffi::host_sprite_set_frame_durations(self.handle, ms.as_ptr(), ms.len() as u16)
+            ffi::host_sprite_set_frame_durations(self.handle, crate::slice_ptr(ms), count)
         })
     }
 

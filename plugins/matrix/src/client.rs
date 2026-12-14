@@ -1,28 +1,42 @@
 //! \file
 //! \brief Matrix Client-Server API calls over the host HTTP transport.
 //!
-//! Phase 1 covers login, sync, sending plaintext `m.text`, and join/leave.
-//! All calls are synchronous; `/sync` uses `timeout=0` so it returns the
-//! current snapshot without blocking the UI thread.
+//! Login, sync, join/leave/invite, room creation, sending `m.text` and
+//! `m.room.encrypted`, key upload/query/claim, to-device messages and the key
+//! backup. All calls are synchronous; `/sync` uses `timeout=0` so it returns
+//! the current snapshot without waiting for new events. Every response body
+//! is read up to a cap per endpoint; a longer body is cut and fails to parse,
+//! except `/sync`, which is repeated with a smaller timeline limit.
 
 use crate::json::{self, LoginResult, SyncResult};
 use crate::model::Session;
 use alloc::format;
 use alloc::string::String;
-use cdc_badge_plugin::{http, log};
+use cdc_badge_plugin::{http, log, Result};
 
 const TAG: &str = "matrix";
 
-/// Limit the sync payload: only the last few timeline events, lazily loaded
-/// members, no presence or account data. Keeps the buffered response small on
-/// the badge; key distribution fetches the full member list with
-/// [`room_members`].
-const SYNC_FILTER: &str = "{\"room\":{\"timeline\":{\"limit\":10},\"state\":{\"lazy_load_members\":true}},\"presence\":{\"types\":[]},\"account_data\":{\"types\":[]}}";
-/// Cap for response bodies that scale with room or backup size.
+/// Timeline events per room asked of `/sync`, tried in this order: a response
+/// over [`BODY_MAX`] is repeated with the next, smaller limit.
+const SYNC_TIMELINE_LIMITS: [u32; 3] = [10, 3, 1];
+/// Cap for response bodies that scale with room, member or backup size.
 const BODY_MAX: usize = 256 * 1024;
+/// Cap for fixed-size responses (login, join, createRoom, backup version,
+/// account data, send, upload) and error bodies.
+const SMALL_BODY_MAX: usize = 8 * 1024;
+/// HTTP status of a request with a missing, unknown or expired access token.
+const HTTP_UNAUTHORIZED: i32 = 401;
 
-fn auth(req: &http::Request, token: &str) {
-    let _ = req.header("Authorization", &format!("Bearer {}", token));
+/// Why a `/sync` brought no result.
+pub enum SyncError {
+    /// The server refused the access token: the session has expired.
+    Unauthorized,
+    /// Transport failure, another HTTP error or an unreadable response.
+    Failed,
+}
+
+fn auth(req: &http::Request, token: &str) -> Result<()> {
+    req.header("Authorization", &format!("Bearer {}", token))
 }
 
 /// `POST /login` with `m.login.password`.
@@ -47,10 +61,10 @@ pub fn login(
         pass = json::json_escape(password),
     );
     let req = http::Request::open(http::POST, &url, 15000).ok()?;
-    let _ = req.header("Content-Type", "application/json");
-    let _ = req.body(body.as_bytes());
+    req.header("Content-Type", "application/json").ok()?;
+    req.body(body.as_bytes()).ok()?;
     let status = req.perform().ok()?;
-    let text = req.read_to_string().ok()?;
+    let text = req.read_to_string_max(SMALL_BODY_MAX).ok()?;
     if status / 100 != 2 {
         log::warn(TAG, &format!("login HTTP {}", status));
         return None;
@@ -58,33 +72,62 @@ pub fn login(
     json::parse_login(&text)
 }
 
+/// Sync filter: the last `limit` timeline events per room, lazily loaded
+/// members, no presence or account data. Keeps the buffered response small on
+/// the badge; key distribution fetches the full member list with
+/// [`room_members`].
+fn sync_filter(limit: u32) -> String {
+    format!(
+        "{{\"room\":{{\"timeline\":{{\"limit\":{}}},\"state\":{{\"lazy_load_members\":true}}}},\"presence\":{{\"types\":[]}},\"account_data\":{{\"types\":[]}}}}",
+        limit
+    )
+}
+
 /// `GET /sync` (`timeout=0`, immediate). `full` (or no token yet) does a full
 /// state sync so room names + recent timeline are present; otherwise it resumes
-/// incrementally from `next_batch` (deltas only - no room state).
-pub fn sync(s: &Session, full: bool) -> Option<SyncResult> {
-    let url = if full || s.next_batch.is_empty() {
-        format!(
-            "{}/_matrix/client/v3/sync?timeout=0&filter={}",
-            s.base_url,
-            json::urlencode(SYNC_FILTER)
-        )
+/// incrementally from `next_batch` (deltas only - no room state). A response
+/// over [`BODY_MAX`] is requested again with the next limit of
+/// [`SYNC_TIMELINE_LIMITS`]; the server then marks the shortened timelines
+/// `limited` and the older events are skipped.
+pub fn sync(s: &Session, full: bool) -> core::result::Result<SyncResult, SyncError> {
+    let since = if full || s.next_batch.is_empty() {
+        String::new()
     } else {
-        format!(
-            "{}/_matrix/client/v3/sync?since={}&timeout=0&filter={}",
-            s.base_url,
-            json::urlencode(&s.next_batch),
-            json::urlencode(SYNC_FILTER)
-        )
+        format!("since={}&", json::urlencode(&s.next_batch))
     };
-    let req = http::Request::open(http::GET, &url, 20000).ok()?;
-    auth(&req, &s.token);
-    let status = req.perform().ok()?;
-    let text = req.read_to_string_max(BODY_MAX).ok()?;
-    if status != 200 {
-        log::warn(TAG, &format!("sync HTTP {}", status));
-        return None;
+    for limit in SYNC_TIMELINE_LIMITS {
+        let url = format!(
+            "{}/_matrix/client/v3/sync?{}timeout=0&filter={}",
+            s.base_url,
+            since,
+            json::urlencode(&sync_filter(limit))
+        );
+        let fail = |_| SyncError::Failed;
+        let req = http::Request::open(http::GET, &url, 20000).map_err(fail)?;
+        auth(&req, &s.token).map_err(fail)?;
+        let status = req.perform().map_err(fail)?;
+        let body = req.read_to_vec_max(BODY_MAX + 1).map_err(fail)?;
+        if status == HTTP_UNAUTHORIZED {
+            log::warn(TAG, "sync HTTP 401: access token refused");
+            return Err(SyncError::Unauthorized);
+        }
+        if status != 200 {
+            log::warn(TAG, &format!("sync HTTP {}", status));
+            return Err(SyncError::Failed);
+        }
+        if body.len() > BODY_MAX {
+            log::warn(
+                TAG,
+                &format!("sync over {} bytes at timeline limit {}", BODY_MAX, limit),
+            );
+            continue;
+        }
+        return core::str::from_utf8(&body)
+            .ok()
+            .and_then(json::parse_sync)
+            .ok_or(SyncError::Failed);
     }
-    json::parse_sync(&text)
+    Err(SyncError::Failed)
 }
 
 /// `GET /rooms/{id}/members?membership=join` -> joined member MXIDs.
@@ -95,7 +138,7 @@ pub fn room_members(s: &Session, room_id: &str) -> Option<alloc::vec::Vec<String
         json::urlencode(room_id)
     );
     let req = http::Request::open(http::GET, &url, 20000).ok()?;
-    auth(&req, &s.token);
+    auth(&req, &s.token).ok()?;
     let status = req.perform().ok()?;
     let text = req.read_to_string_max(BODY_MAX).ok()?;
     if status != 200 {
@@ -121,7 +164,7 @@ pub fn room_messages(s: &Session, room_id: &str, limit: u32) -> Option<String> {
         limit
     );
     let req = http::Request::open(http::GET, &url, 20000).ok()?;
-    auth(&req, &s.token);
+    auth(&req, &s.token).ok()?;
     let status = req.perform().ok()?;
     let text = req.read_to_string_max(BODY_MAX).ok()?;
     if status != 200 {
@@ -139,13 +182,14 @@ pub fn invite(s: &Session, room_id: &str, mxid: &str) -> bool {
         json::urlencode(room_id)
     );
     let body = format!("{{\"user_id\":\"{}\"}}", json::json_escape(mxid));
-    match request_json(http::POST, s, &url, &body) {
+    match request_json(http::POST, s, &url, &body, SMALL_BODY_MAX) {
         Some((status, _)) => status / 100 == 2,
         None => false,
     }
 }
 
-/// `PUT /rooms/{id}/send/m.room.message/{txn}` with an `m.text` body.
+/// `PUT /rooms/{id}/send/m.room.message/{txn}` with an `m.text` body. Sent
+/// only when the server answers with the new `event_id`.
 pub fn send_text(s: &Session, room_id: &str, text: &str, txn: u64) -> bool {
     let url = format!(
         "{}/_matrix/client/v3/rooms/{}/send/m.room.message/{}",
@@ -157,17 +201,19 @@ pub fn send_text(s: &Session, room_id: &str, text: &str, txn: u64) -> bool {
         "{{\"msgtype\":\"m.text\",\"body\":\"{}\"}}",
         json::json_escape(text)
     );
-    let req = match http::Request::open(http::PUT, &url, 10000) {
-        Ok(r) => r,
-        Err(_) => return false,
-    };
-    auth(&req, &s.token);
-    let _ = req.header("Content-Type", "application/json");
-    let _ = req.body(body.as_bytes());
-    match req.perform() {
-        Ok(status) => status / 100 == 2,
-        Err(_) => false,
+    match request_json(http::PUT, s, &url, &body, SMALL_BODY_MAX) {
+        Some((status, b)) => sent_event(status, &b, "rooms/send.text"),
+        None => false,
     }
+}
+
+/// Whether a send answered 2xx with an `event_id`; anything else is logged.
+fn sent_event(status: i32, body: &str, what: &str) -> bool {
+    if status / 100 == 2 && json::parse_event_id(body).is_some() {
+        return true;
+    }
+    log::warn(TAG, &format!("{} HTTP {}: {}", what, status, body));
+    false
 }
 
 /// `POST /join/{idOrAlias}`. Returns the joined room id on success.
@@ -178,22 +224,16 @@ pub fn join(s: &Session, id_or_alias: &str) -> Option<String> {
         json::urlencode(id_or_alias)
     );
     let req = http::Request::open(http::POST, &url, 15000).ok()?;
-    auth(&req, &s.token);
-    let _ = req.header("Content-Type", "application/json");
-    let _ = req.body(b"{}");
+    auth(&req, &s.token).ok()?;
+    req.header("Content-Type", "application/json").ok()?;
+    req.body(b"{}").ok()?;
     let status = req.perform().ok()?;
-    let text = req.read_to_string().ok()?;
+    let text = req.read_to_string_max(SMALL_BODY_MAX).ok()?;
     if status / 100 != 2 {
         log::warn(TAG, &format!("join HTTP {}", status));
         return None;
     }
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    Some(
-        v.get("room_id")
-            .and_then(|r| r.as_str())
-            .unwrap_or(id_or_alias)
-            .into(),
-    )
+    json::parse_room_id(&text)
 }
 
 /// `POST /createRoom` for a direct chat: invites `mxid`, flags `is_direct`, and
@@ -205,17 +245,16 @@ pub fn create_dm(s: &Session, mxid: &str) -> Option<String> {
         json::json_escape(mxid)
     );
     let req = http::Request::open(http::POST, &url, 15000).ok()?;
-    auth(&req, &s.token);
-    let _ = req.header("Content-Type", "application/json");
-    let _ = req.body(body.as_bytes());
+    auth(&req, &s.token).ok()?;
+    req.header("Content-Type", "application/json").ok()?;
+    req.body(body.as_bytes()).ok()?;
     let status = req.perform().ok()?;
-    let text = req.read_to_string().ok()?;
+    let text = req.read_to_string_max(SMALL_BODY_MAX).ok()?;
     if status / 100 != 2 {
         log::warn(TAG, &format!("createRoom HTTP {}", status));
         return None;
     }
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    Some(v.get("room_id").and_then(|r| r.as_str())?.to_string())
+    json::parse_room_id(&text)
 }
 
 /// `POST /createRoom` for a brand-new private, Megolm-encrypted room with the
@@ -227,17 +266,16 @@ pub fn create_room(s: &Session, name: &str) -> Option<String> {
         json::json_escape(name)
     );
     let req = http::Request::open(http::POST, &url, 15000).ok()?;
-    auth(&req, &s.token);
-    let _ = req.header("Content-Type", "application/json");
-    let _ = req.body(body.as_bytes());
+    auth(&req, &s.token).ok()?;
+    req.header("Content-Type", "application/json").ok()?;
+    req.body(body.as_bytes()).ok()?;
     let status = req.perform().ok()?;
-    let text = req.read_to_string().ok()?;
+    let text = req.read_to_string_max(SMALL_BODY_MAX).ok()?;
     if status / 100 != 2 {
         log::warn(TAG, &format!("createRoom HTTP {}", status));
         return None;
     }
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    Some(v.get("room_id").and_then(|r| r.as_str())?.to_string())
+    json::parse_room_id(&text)
 }
 
 /// `POST /rooms/{id}/leave` then `/forget`.
@@ -261,9 +299,9 @@ pub fn account_data(s: &Session, event_type: &str) -> Option<String> {
         json::urlencode(event_type)
     );
     let req = http::Request::open(http::GET, &url, 10000).ok()?;
-    auth(&req, &s.token);
+    auth(&req, &s.token).ok()?;
     let status = req.perform().ok()?;
-    let text = req.read_to_string().ok()?;
+    let text = req.read_to_string_max(SMALL_BODY_MAX).ok()?;
     if status != 200 {
         log::warn(TAG, &format!("account_data {} HTTP {}", event_type, status));
         return None;
@@ -271,37 +309,44 @@ pub fn account_data(s: &Session, event_type: &str) -> Option<String> {
     Some(text)
 }
 
-/// `GET /room_keys/version` -> the current backup version string.
-pub fn backup_version(s: &Session) -> Option<String> {
+/// `GET /room_keys/version` -> the current backup version and its public key.
+pub fn backup_version(s: &Session) -> Option<json::BackupVersion> {
     let url = format!("{}/_matrix/client/v3/room_keys/version", s.base_url);
     let req = http::Request::open(http::GET, &url, 10000).ok()?;
-    auth(&req, &s.token);
+    auth(&req, &s.token).ok()?;
     let status = req.perform().ok()?;
-    let text = req.read_to_string().ok()?;
+    let text = req.read_to_string_max(SMALL_BODY_MAX).ok()?;
     if status != 200 {
         log::warn(TAG, &format!("backup version HTTP {}", status));
         return None;
     }
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    Some(v.get("version")?.as_str()?.to_string())
+    json::parse_backup_version(&text)
 }
 
-/// `GET /room_keys/keys?version=N` -> the full encrypted backup body.
-pub fn backup_keys(s: &Session, version: &str) -> Option<String> {
+/// `GET /room_keys/keys/{roomId}/{sessionId}?version=N` -> the encrypted
+/// backup entry of one Megolm session, `None` when the backup does not hold it.
+pub fn backup_session(
+    s: &Session,
+    version: &str,
+    room_id: &str,
+    session_id: &str,
+) -> Option<json::BackupSession> {
     let url = format!(
-        "{}/_matrix/client/v3/room_keys/keys?version={}",
+        "{}/_matrix/client/v3/room_keys/keys/{}/{}?version={}",
         s.base_url,
+        json::urlencode(room_id),
+        json::urlencode(session_id),
         json::urlencode(version)
     );
-    let req = http::Request::open(http::GET, &url, 25000).ok()?;
-    auth(&req, &s.token);
+    let req = http::Request::open(http::GET, &url, 10000).ok()?;
+    auth(&req, &s.token).ok()?;
     let status = req.perform().ok()?;
-    let text = req.read_to_string_max(BODY_MAX).ok()?;
+    let text = req.read_to_string_max(SMALL_BODY_MAX).ok()?;
     if status != 200 {
-        log::warn(TAG, &format!("backup keys HTTP {}", status));
+        log::info(TAG, &format!("backup key {} HTTP {}", session_id, status));
         return None;
     }
-    Some(text)
+    json::parse_backup_session(&text)
 }
 
 /// `PUT /room_keys/keys?version=N` with a `{"rooms":...}` backup body. Stores
@@ -312,7 +357,7 @@ pub fn put_backup_keys(s: &Session, version: &str, body: &str) -> bool {
         s.base_url,
         json::urlencode(version)
     );
-    match request_json(http::PUT, s, &url, body) {
+    match request_json(http::PUT, s, &url, body, SMALL_BODY_MAX) {
         Some((status, b)) => {
             log::info(TAG, &format!("room_keys PUT HTTP {}", status));
             if status / 100 != 2 {
@@ -327,25 +372,37 @@ pub fn put_backup_keys(s: &Session, version: &str, body: &str) -> bool {
     }
 }
 
-fn request_json(method: u8, s: &Session, url: &str, body: &str) -> Option<(i32, String)> {
+/// Send `body` as JSON and read at most `max` bytes of the response.
+fn request_json(
+    method: u8,
+    s: &Session,
+    url: &str,
+    body: &str,
+    max: usize,
+) -> Option<(i32, String)> {
     let req = http::Request::open(method, url, 15000).ok()?;
-    auth(&req, &s.token);
-    let _ = req.header("Content-Type", "application/json");
-    let _ = req.body(body.as_bytes());
+    auth(&req, &s.token).ok()?;
+    req.header("Content-Type", "application/json").ok()?;
+    req.body(body.as_bytes()).ok()?;
     let status = req.perform().ok()?;
-    let text = req.read_to_string().ok()?;
+    let text = req.read_to_string_max(max).ok()?;
     Some((status, text))
 }
 
-/// `POST /keys/upload` with our device keys and signed one-time keys.
-/// Returns the HTTP status (or -1 on a transport error).
-pub fn keys_upload(s: &Session, device_keys_json: &str, one_time_keys_json: &str) -> i32 {
+/// `POST /keys/upload` with our device keys, signed one-time keys and signed
+/// fallback keys. Returns the HTTP status (or -1 on a transport error).
+pub fn keys_upload(
+    s: &Session,
+    device_keys_json: &str,
+    one_time_keys_json: &str,
+    fallback_keys_json: &str,
+) -> i32 {
     let url = format!("{}/_matrix/client/v3/keys/upload", s.base_url);
     let body = format!(
-        "{{\"device_keys\":{},\"one_time_keys\":{}}}",
-        device_keys_json, one_time_keys_json
+        "{{\"device_keys\":{},\"one_time_keys\":{},\"fallback_keys\":{}}}",
+        device_keys_json, one_time_keys_json, fallback_keys_json
     );
-    match request_json(http::POST, s, &url, &body) {
+    match request_json(http::POST, s, &url, &body, SMALL_BODY_MAX) {
         Some((status, body)) => {
             log::info(TAG, &format!("keys/upload HTTP {}", status));
             if status / 100 != 2 {
@@ -368,7 +425,7 @@ pub fn keys_query(s: &Session, user_ids: &[String]) -> Option<String> {
         .collect();
     let url = format!("{}/_matrix/client/v3/keys/query", s.base_url);
     let body = format!("{{\"device_keys\":{{{}}}}}", entries.join(","));
-    match request_json(http::POST, s, &url, &body)? {
+    match request_json(http::POST, s, &url, &body, BODY_MAX)? {
         (200, text) => Some(text),
         (status, _) => {
             log::warn(TAG, &format!("keys/query HTTP {}", status));
@@ -381,7 +438,7 @@ pub fn keys_query(s: &Session, user_ids: &[String]) -> Option<String> {
 pub fn keys_claim(s: &Session, claims_json: &str) -> Option<String> {
     let url = format!("{}/_matrix/client/v3/keys/claim", s.base_url);
     let body = format!("{{\"one_time_keys\":{}}}", claims_json);
-    match request_json(http::POST, s, &url, &body)? {
+    match request_json(http::POST, s, &url, &body, BODY_MAX)? {
         (200, text) => Some(text),
         (status, _) => {
             log::warn(TAG, &format!("keys/claim HTTP {}", status));
@@ -398,7 +455,7 @@ pub fn send_to_device(s: &Session, messages_json: &str, txn: u64) -> bool {
         s.base_url, txn
     );
     let body = format!("{{\"messages\":{}}}", messages_json);
-    match request_json(http::PUT, s, &url, &body) {
+    match request_json(http::PUT, s, &url, &body, SMALL_BODY_MAX) {
         Some((status, b)) => {
             log::info(TAG, &format!("sendToDevice HTTP {}", status));
             if status / 100 != 2 {
@@ -414,6 +471,7 @@ pub fn send_to_device(s: &Session, messages_json: &str, txn: u64) -> bool {
 }
 
 /// `PUT /rooms/{id}/send/m.room.encrypted/{txn}` with a Megolm event content.
+/// Sent only when the server answers with the new `event_id`.
 pub fn send_encrypted(s: &Session, room_id: &str, content_json: &str, txn: u64) -> bool {
     let url = format!(
         "{}/_matrix/client/v3/rooms/{}/send/m.room.encrypted/{}",
@@ -421,14 +479,8 @@ pub fn send_encrypted(s: &Session, room_id: &str, content_json: &str, txn: u64) 
         json::urlencode(room_id),
         txn
     );
-    match request_json(http::PUT, s, &url, content_json) {
-        Some((status, b)) => {
-            log::info(TAG, &format!("rooms/send.encrypted HTTP {}", status));
-            if status / 100 != 2 {
-                log::warn(TAG, &format!("rooms/send.encrypted body: {}", b));
-            }
-            status / 100 == 2
-        }
+    match request_json(http::PUT, s, &url, content_json, SMALL_BODY_MAX) {
+        Some((status, b)) => sent_event(status, &b, "rooms/send.encrypted"),
         None => {
             log::warn(TAG, "rooms/send.encrypted transport error");
             false
@@ -441,9 +493,12 @@ fn post_empty(s: &Session, url: &str) -> bool {
         Ok(r) => r,
         Err(_) => return false,
     };
-    auth(&req, &s.token);
-    let _ = req.header("Content-Type", "application/json");
-    let _ = req.body(b"{}");
+    if auth(&req, &s.token).is_err()
+        || req.header("Content-Type", "application/json").is_err()
+        || req.body(b"{}").is_err()
+    {
+        return false;
+    }
     match req.perform() {
         Ok(status) => status / 100 == 2,
         Err(_) => false,

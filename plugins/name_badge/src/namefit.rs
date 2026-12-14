@@ -2,10 +2,10 @@
 //! \brief Name layout: font auto-fit, measurement and the shared hero
 //!        element every effect starts from.
 
-use crate::cell::{PluginCell, PluginRef};
 use crate::textmath;
 use alloc::string::String;
-use cdc_badge_plugin::{canvas, surface::Surface};
+use cdc_badge_plugin::PluginCell;
+use cdc_badge_plugin::{canvas, surface::Surface, Result};
 
 /// Horizontal breathing room the name keeps from the panel edges.
 pub const NAME_MARGIN: i16 = 6;
@@ -73,7 +73,7 @@ impl FxContext {
     }
 }
 
-pub static NAME: PluginRef<String> = PluginRef::new(String::new());
+pub static NAME: PluginCell<String> = PluginCell::new(String::new());
 pub static CTX: PluginCell<FxContext> = PluginCell::new(FxContext::empty());
 
 /// The 18/24 pt faces are ASCII-only; umlauts need the Latin-1 9/12 pt set.
@@ -92,26 +92,23 @@ fn font_candidates(name: &str) -> &'static [u8] {
 
 /// Measure text at `font` via a throwaway surface (measure_text needs no
 /// room, only a drawing context).
-fn measure(text: &str, font: u8) -> (u16, u16) {
-    let Ok(s) = Surface::create(8, 8) else {
-        return (0, 12);
-    };
-    let _ = s.set_font(font);
-    s.measure_text(text).unwrap_or((0, 12))
+fn measure(text: &str, font: u8) -> Result<(u16, u16)> {
+    let s = Surface::create(8, 8)?;
+    s.set_font(font)?;
+    s.measure_text(text)
 }
 
 /// Rebuild the layout context after the name (or the view) changed.
-pub fn build_context(name: &str) -> FxContext {
-    let (w, h) = canvas::body_size();
+pub fn build_context(name: &str) -> Result<FxContext> {
+    let (w, h) = canvas::body_size()?;
     let (w, h) = (w as i16, h as i16);
     let max_w = w - 2 * NAME_MARGIN;
-    let font = canvas::pick_font_that_fits(name, max_w, font_candidates(name))
-        .unwrap_or(canvas::FONT_BOLD_9PT);
-    let (name_w, name_h) = measure(name, font);
+    let font = canvas::pick_font_that_fits(name, max_w, font_candidates(name))?;
+    let (name_w, name_h) = measure(name, font)?;
     // Cap height doubles as the baseline offset; "A" has no descender, so
     // its bbox height is exactly the ascent of these all-baseline GFX fonts.
-    let (_, ascent) = measure("A", font);
-    FxContext {
+    let (_, ascent) = measure("A", font)?;
+    Ok(FxContext {
         w,
         h,
         font,
@@ -119,23 +116,23 @@ pub fn build_context(name: &str) -> FxContext {
         name_h,
         ascent,
         marquee: name_w as i16 > max_w,
-    }
+    })
 }
 
 /// Record the hero name element with its band top at `top_y` (its left/center
 /// placement follows the context). Effects call this inside their `enter`.
 /// Overlong names become a host-driven marquee instead of static text.
-pub fn record_name_elem(ctx: &FxContext, top_y: i16) {
-    record_name_elem_styled(ctx, top_y, false);
+pub fn record_name_elem(ctx: &FxContext, top_y: i16) -> Result<()> {
+    record_name_elem_styled(ctx, top_y, false)
 }
 
 /// Like [`record_name_elem`], with white (inverted) text for dark backdrops.
-pub fn record_name_elem_styled(ctx: &FxContext, top_y: i16, inverted: bool) {
+pub fn record_name_elem_styled(ctx: &FxContext, top_y: i16, inverted: bool) -> Result<()> {
     let name = NAME.borrow();
-    canvas::elem_begin(ELEM_NAME).ok();
-    canvas::set_font(ctx.font).ok();
-    canvas::set_text_size(1);
-    canvas::set_text_inverted(inverted);
+    canvas::elem_begin(ELEM_NAME)?;
+    canvas::set_font(ctx.font)?;
+    canvas::set_text_size(1)?;
+    canvas::set_text_inverted(inverted)?;
     if ctx.marquee {
         // The marquee sprite is TOP-anchored (unlike draw_text's baseline).
         canvas::marquee(
@@ -145,8 +142,7 @@ pub fn record_name_elem_styled(ctx: &FxContext, top_y: i16, inverted: bool) {
             &name,
             textmath::MARQUEE_STEP_PX,
             textmath::MARQUEE_FRAME_MS,
-        )
-        .ok();
+        )?;
     } else {
         canvas::draw_text_aligned(
             0,
@@ -154,8 +150,8 @@ pub fn record_name_elem_styled(ctx: &FxContext, top_y: i16, inverted: bool) {
             ctx.w,
             &name,
             canvas::ALIGN_CENTER,
-        );
+        )?;
     }
-    canvas::set_text_inverted(false);
-    canvas::elem_end();
+    canvas::set_text_inverted(false)?;
+    canvas::elem_end()
 }

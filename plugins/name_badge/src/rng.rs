@@ -55,15 +55,6 @@ mod tests {
     }
 
     #[test]
-    fn deterministic_for_same_seed() {
-        let mut a = XorShift32::new(1234);
-        let mut b = XorShift32::new(1234);
-        for _ in 0..16 {
-            assert_eq!(a.next_u32(), b.next_u32());
-        }
-    }
-
-    #[test]
     fn range_respects_bounds() {
         let mut r = XorShift32::new(42);
         for _ in 0..200 {

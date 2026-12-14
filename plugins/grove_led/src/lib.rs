@@ -1,10 +1,11 @@
 //! \file
-//! \brief WS2813 / SK6812 controller driving a strip on the Grove SIG0
-//!        pin.
+//! \brief WS2812 / WS2813 / SK6812 controller driving a strip on the Grove
+//!        SIG0 pin.
 //!
-//! Background plugin: ticks on every host frame to render rainbow / static
-//! / blink / breathing effects. Settings persist via plugin NVS and the
-//! lockscreen quick-action toggles the strip on / off.
+//! Background plugin while the LEDs are switched on: ticks on every host
+//! frame to render the effects. With the LEDs off it holds no strip, sends
+//! nothing on the pin and does not stay resident. Settings persist via plugin
+//! NVS and the lockscreen quick-action toggles the strip on / off.
 
 #![no_std]
 
@@ -14,6 +15,7 @@ use alloc::format;
 use cdc_badge_plugin::{
     event, gpio, i18n, lifecycle, lockscreen, log, nvs, pixel_strip, plugin_main, power, sysinfo,
     ui::{self, ListBuilder, SliderBuilder},
+    PluginCell, Result,
 };
 
 plugin_main!();
@@ -24,11 +26,12 @@ const MAX_LEDS: u16 = 100;
 const DEFAULT_COUNT: u8 = 8;
 const DEFAULT_BRIGHT: u8 = 64;
 const FRAME_INTERVAL_MS: u64 = 20;
+const OFF: (u8, u8, u8) = (0, 0, 0);
 
-// EventType ordinals as seen by plugin_on_action when our event subscription
-// fires. Match cdc::core::EventType in the firmware.
-const ET_SYSTEM_SLEEP: u32 = 10;
-const ET_SYSTEM_WAKE: u32 = 11;
+// Event ordinals as plugin_on_action receives them in `idx`: the bit position
+// of the subscribed mask constant.
+const ET_SYSTEM_SLEEP: u32 = event::SYSTEM_SLEEP.trailing_zeros();
+const ET_SYSTEM_WAKE: u32 = event::SYSTEM_WAKE.trailing_zeros();
 
 const NVS_ENABLED: &str = "enabled";
 const NVS_COUNT: &str = "count";
@@ -81,9 +84,9 @@ impl Effect {
     }
 }
 
-/// \brief Aggregated runtime state. A single instance lives in a
-///        `static mut` because WAMR serialises every plugin call.
-struct State {
+/// \brief User settings, persisted in NVS.
+#[derive(Copy, Clone)]
+struct Settings {
     enabled: bool,
     count: u8,
     brightness: u8,
@@ -92,15 +95,9 @@ struct State {
     b: u8,
     effect: Effect,
     speed: u8,
-    rainbow_offset: u16,
-    last_frame_ms: u64,
-    sleeping: bool,
-    dither_acc_r: u8,
-    dither_acc_g: u8,
-    dither_acc_b: u8,
 }
 
-impl State {
+impl Settings {
     const fn defaults() -> Self {
         Self {
             enabled: false,
@@ -111,15 +108,38 @@ impl State {
             b: 255,
             effect: Effect::Rainbow,
             speed: DEFAULT_SPEED,
-            rainbow_offset: 0,
-            last_frame_ms: 0,
-            sleeping: false,
-            dither_acc_r: 0,
-            dither_acc_g: 0,
-            dither_acc_b: 0,
         }
     }
+
+    /// \brief The picked colour scaled by the brightness setting.
+    fn color(&self) -> (u8, u8, u8) {
+        let scaled = |c| apply_brightness(c, self.brightness);
+        (scaled(self.r), scaled(self.g), scaled(self.b))
+    }
 }
+
+/// \brief Animation state of the running plugin.
+#[derive(Copy, Clone)]
+struct Anim {
+    rainbow_offset: u16,
+    last_frame_ms: u64,
+    sleeping: bool,
+    /// Breathing dither accumulators for red, green and blue.
+    dither: [u8; 3],
+    /// The last frame failed; further failures are not logged again.
+    failing: bool,
+}
+
+static SETTINGS: PluginCell<Settings> = PluginCell::new(Settings::defaults());
+static ANIM: PluginCell<Anim> = PluginCell::new(Anim {
+    rainbow_offset: 0,
+    last_frame_ms: 0,
+    sleeping: false,
+    dither: [0; 3],
+    failing: false,
+});
+/// Sleep / wake subscription, held while the plugin is loaded.
+static EVENTS: PluginCell<Option<event::Subscription>> = PluginCell::new(None);
 
 fn dim_dither(target_high_res: u16, acc: &mut u8) -> u8 {
     let target_lo = (target_high_res >> 8) as u8;
@@ -134,42 +154,55 @@ fn dim_dither(target_high_res: u16, acc: &mut u8) -> u8 {
     }
 }
 
-// Single-threaded WASM module: WAMR serialises all host calls and lifecycle
-// hooks, so a plain `static mut` is sound here.
-static mut STATE: State = State::defaults();
-
-#[inline]
-fn s() -> &'static mut State {
-    unsafe { &mut *core::ptr::addr_of_mut!(STATE) }
-}
-
 // --- NVS ------------------------------------------------------------------
 
-fn load_state() {
-    if let Some(v) = nvs::get_u32(NVS_ENABLED) {
-        s().enabled = v != 0;
+/// \brief Read the stored settings into `cfg`; a value read before an error
+///        stays applied.
+fn load_state(cfg: &mut Settings) -> Result<()> {
+    if let Some(v) = nvs::get_u32(NVS_ENABLED)? {
+        cfg.enabled = v != 0;
     }
-    if let Some(v) = nvs::get_u32(NVS_COUNT) {
-        s().count = clamp_count(v as u8);
+    if let Some(v) = nvs::get_u32(NVS_COUNT)? {
+        cfg.count = clamp_count(v as u8);
     }
-    if let Some(v) = nvs::get_u32(NVS_BRIGHT) {
-        s().brightness = v as u8;
+    if let Some(v) = nvs::get_u32(NVS_BRIGHT)? {
+        cfg.brightness = v as u8;
     }
-    if let Some(v) = nvs::get_u32(NVS_R) {
-        s().r = v as u8;
+    if let Some(v) = nvs::get_u32(NVS_R)? {
+        cfg.r = v as u8;
     }
-    if let Some(v) = nvs::get_u32(NVS_G) {
-        s().g = v as u8;
+    if let Some(v) = nvs::get_u32(NVS_G)? {
+        cfg.g = v as u8;
     }
-    if let Some(v) = nvs::get_u32(NVS_B) {
-        s().b = v as u8;
+    if let Some(v) = nvs::get_u32(NVS_B)? {
+        cfg.b = v as u8;
     }
-    if let Some(v) = nvs::get_u32(NVS_EFFECT) {
-        s().effect = Effect::from_u8(v as u8);
+    if let Some(v) = nvs::get_u32(NVS_EFFECT)? {
+        cfg.effect = Effect::from_u8(v as u8);
     }
-    if let Some(v) = nvs::get_u32(NVS_SPEED) {
-        s().speed = (v as u8).clamp(1, 100);
+    if let Some(v) = nvs::get_u32(NVS_SPEED)? {
+        cfg.speed = (v as u8).clamp(1, 100);
     }
+    Ok(())
+}
+
+// --- Strip ----------------------------------------------------------------
+
+/// \brief Turn every pixel off and latch it on the strip.
+fn blank() -> Result<()> {
+    pixel_strip::clear()?;
+    pixel_strip::refresh()
+}
+
+/// \brief Blank and release the strip, which frees the Grove data pin. Does
+///        nothing while the plugin holds no strip.
+fn strip_off() -> Result<()> {
+    if !pixel_strip::is_ready() {
+        return Ok(());
+    }
+    let blanked = blank();
+    pixel_strip::deinit()?;
+    blanked
 }
 
 /// \brief Hold a light-sleep inhibitor only while an animated effect runs with
@@ -178,19 +211,19 @@ fn load_state() {
 fn update_caffeinate() {
     // Animated effects need the CPU awake; Static latches and survives sleep,
     // and CpuLoad explicitly permits sleep (an idle/asleep CPU is "no load").
-    let needs_cpu = s().effect != Effect::Static && s().effect != Effect::CpuLoad;
-    power::set_sleep_inhibit(s().enabled && needs_cpu);
+    let cfg = SETTINGS.get();
+    let needs_cpu = cfg.effect != Effect::Static && cfg.effect != Effect::CpuLoad;
+    power::set_sleep_inhibit(cfg.enabled && needs_cpu);
 }
 
-fn phase_divisor() -> u64 {
-    let speed = s().speed.max(1) as u64;
-    (102 - speed).max(2)
+fn phase_divisor(speed: u8) -> u64 {
+    (102 - speed.max(1) as u64).max(2)
 }
 
 /// \brief Milliseconds between re-randomisations; faster speed shortens the
 ///        interval.
-fn random_interval() -> u64 {
-    ((101 - s().speed as u64) * 6).max(1)
+fn random_interval(speed: u8) -> u64 {
+    ((101 - speed as u64) * 6).max(1)
 }
 
 /// \brief xorshift64 step. `state` must be non-zero.
@@ -248,98 +281,71 @@ fn breath_curve(phase: u8) -> u8 {
     }
 }
 
-/// \brief Render one animation frame to the pixel strip.
+/// \brief Set the first `lit` pixels to `color(index)` and every further pixel
+///        of the strip to off.
+fn paint(lit: u16, strip_len: u16, mut color: impl FnMut(u16) -> (u8, u8, u8)) -> Result<()> {
+    for i in 0..strip_len {
+        let (r, g, b) = if i < lit { color(i) } else { OFF };
+        pixel_strip::set(i, r, g, b)?;
+    }
+    Ok(())
+}
+
+/// \brief Render one animation frame to the pixel strip, creating the strip
+///        first when the plugin holds none.
 /// \param uptime_ms Current uptime in milliseconds (drives time-based
 ///                  effects).
-fn render_frame(uptime_ms: u64) {
-    s().last_frame_ms = uptime_ms;
-    if !s().enabled || s().count == 0 {
-        let _ = pixel_strip::clear();
-        let _ = pixel_strip::refresh();
-        return;
+fn render_frame(uptime_ms: u64) -> Result<()> {
+    let cfg = SETTINGS.get();
+    let count = cfg.count as u16;
+    if !pixel_strip::is_ready() {
+        pixel_strip::init(DATA_PIN, count, pixel_strip::Format::Grb)?;
     }
-    let count = s().count as u16;
     let strip_len = pixel_strip::length();
-    let max_idx = strip_len.min(count);
-    let brightness = s().brightness;
-    let (r, g, b) = (s().r, s().g, s().b);
+    let lit = strip_len.min(count);
+    let mut anim = ANIM.get();
 
-    match s().effect {
+    match cfg.effect {
         Effect::Rainbow => {
-            let offset = s().rainbow_offset;
-            for i in 0..max_idx {
+            let offset = anim.rainbow_offset;
+            paint(lit, strip_len, |i| {
                 let hue = ((offset as u32 + (i as u32 * 360) / count as u32) % 360) as u16;
-                let (rr, gg, bb) = hsv_to_rgb(hue, 255, brightness);
-                let _ = pixel_strip::set(i, rr, gg, bb);
-            }
-            for i in max_idx..strip_len {
-                let _ = pixel_strip::set(i, 0, 0, 0);
-            }
-            let rainbow_step = (s().speed as u16).div_ceil(10).max(1);
-            s().rainbow_offset = (offset + rainbow_step) % 360;
+                hsv_to_rgb(hue, 255, cfg.brightness)
+            })?;
+            let rainbow_step = (cfg.speed as u16).div_ceil(10).max(1);
+            anim.rainbow_offset = (offset + rainbow_step) % 360;
         }
-        Effect::Static => {
-            let rr = apply_brightness(r, brightness);
-            let gg = apply_brightness(g, brightness);
-            let bb = apply_brightness(b, brightness);
-            for i in 0..max_idx {
-                let _ = pixel_strip::set(i, rr, gg, bb);
-            }
-            for i in max_idx..strip_len {
-                let _ = pixel_strip::set(i, 0, 0, 0);
-            }
-        }
+        Effect::Static => paint(lit, strip_len, |_| cfg.color())?,
         Effect::Blink => {
             let on = (uptime_ms / 500).is_multiple_of(2);
-            let (rr, gg, bb) = if on {
-                (
-                    apply_brightness(r, brightness),
-                    apply_brightness(g, brightness),
-                    apply_brightness(b, brightness),
-                )
-            } else {
-                (0, 0, 0)
-            };
-            for i in 0..max_idx {
-                let _ = pixel_strip::set(i, rr, gg, bb);
-            }
-            for i in max_idx..strip_len {
-                let _ = pixel_strip::set(i, 0, 0, 0);
-            }
+            let c = if on { cfg.color() } else { OFF };
+            paint(lit, strip_len, |_| c)?;
         }
         Effect::Breathing => {
-            let phase = ((uptime_ms / phase_divisor()) % 256) as u8;
-            let curve = breath_curve(phase);
-            let rr_hi = ((r as u32 * curve as u32 * brightness as u32) / 255) as u16;
-            let gg_hi = ((g as u32 * curve as u32 * brightness as u32) / 255) as u16;
-            let bb_hi = ((b as u32 * curve as u32 * brightness as u32) / 255) as u16;
-            let rr = dim_dither(rr_hi, &mut s().dither_acc_r);
-            let gg = dim_dither(gg_hi, &mut s().dither_acc_g);
-            let bb = dim_dither(bb_hi, &mut s().dither_acc_b);
-            for i in 0..max_idx {
-                let _ = pixel_strip::set(i, rr, gg, bb);
-            }
-            for i in max_idx..strip_len {
-                let _ = pixel_strip::set(i, 0, 0, 0);
-            }
+            let phase = ((uptime_ms / phase_divisor(cfg.speed)) % 256) as u8;
+            let curve = breath_curve(phase) as u32;
+            let hi = |c: u8| ((c as u32 * curve * cfg.brightness as u32) / 255) as u16;
+            let [acc_r, acc_g, acc_b] = &mut anim.dither;
+            let c = (
+                dim_dither(hi(cfg.r), acc_r),
+                dim_dither(hi(cfg.g), acc_g),
+                dim_dither(hi(cfg.b), acc_b),
+            );
+            paint(lit, strip_len, |_| c)?;
         }
         Effect::Random => {
-            let mut rng = (uptime_ms / random_interval()) ^ 0x9E3779B97F4A7C15;
+            let mut rng = (uptime_ms / random_interval(cfg.speed)) ^ 0x9E3779B97F4A7C15;
             if rng == 0 {
                 rng = 0x9E3779B97F4A7C15;
             }
-            for i in 0..max_idx {
+            paint(lit, strip_len, |_| {
                 let v = xorshift64(&mut rng);
-                let (rr, gg, bb) = if v & 0b11 == 0 {
-                    (0, 0, 0)
+                if v & 0b11 == 0 {
+                    OFF
                 } else {
-                    hsv_to_rgb(((v >> 8) % 360) as u16, 255, brightness)
-                };
-                let _ = pixel_strip::set(i, rr, gg, bb);
-            }
-            for i in max_idx..strip_len {
-                let _ = pixel_strip::set(i, 0, 0, 0);
-            }
+                    hsv_to_rgb(((v >> 8) % 360) as u16, 255, cfg.brightness)
+                }
+            })?;
         }
         Effect::CpuLoad => {
             // Server-rack activity look: every LED flickers independently in the
@@ -348,28 +354,24 @@ fn render_frame(uptime_ms: u64) {
             let load = sysinfo::cpu_load() as u64;
             let interval = 600u64.saturating_sub(load * 5).max(50); // 600..100 ms
             let threshold = 25 + load * 55 / 100; // ~25..80 % lit
-            let (on_r, on_g, on_b) = (
-                apply_brightness(r, brightness),
-                apply_brightness(g, brightness),
-                apply_brightness(b, brightness),
-            );
-            for i in 0..max_idx {
+            let on_color = cfg.color();
+            paint(lit, strip_len, |i| {
                 // Per-LED staggered bucket -> each pixel re-rolls on its own clock.
                 let bucket = (uptime_ms + (i as u64) * 37) / interval;
                 let mut rng = bucket ^ (i as u64).wrapping_add(1).wrapping_mul(0x9E3779B97F4A7C15);
                 if rng == 0 {
                     rng = 0x9E3779B97F4A7C15;
                 }
-                let on = (xorshift64(&mut rng) % 100) < threshold;
-                let (rr, gg, bb) = if on { (on_r, on_g, on_b) } else { (0, 0, 0) };
-                let _ = pixel_strip::set(i, rr, gg, bb);
-            }
-            for i in max_idx..strip_len {
-                let _ = pixel_strip::set(i, 0, 0, 0);
-            }
+                if (xorshift64(&mut rng) % 100) < threshold {
+                    on_color
+                } else {
+                    OFF
+                }
+            })?;
         }
     }
-    let _ = pixel_strip::refresh();
+    ANIM.set(anim);
+    pixel_strip::refresh()
 }
 
 // --- Menus ----------------------------------------------------------------
@@ -379,7 +381,7 @@ fn toggle_label() -> alloc::string::String {
     format!(
         "{}: {}",
         i18n::tr_key("menu_enable"),
-        if s().enabled {
+        if SETTINGS.get().enabled {
             i18n::tr_core("core.on")
         } else {
             i18n::tr_core("core.off")
@@ -389,7 +391,7 @@ fn toggle_label() -> alloc::string::String {
 
 /// \brief Icon for the enable/disable row reflecting the current state.
 fn toggle_icon() -> u8 {
-    if s().enabled {
+    if SETTINGS.get().enabled {
         ui::UI_ICON_SUCCESS
     } else {
         ui::UI_ICON_CIRCLE
@@ -398,16 +400,16 @@ fn toggle_icon() -> u8 {
 
 /// \brief Refresh just the toggle row in place, instead of re-pushing the whole
 ///        list (which would grow the view stack on every on/off toggle).
-fn refresh_toggle_row() {
+fn refresh_toggle_row() -> Result<()> {
     ui::update_list_item(
         ITEM_TOGGLE as u16,
         toggle_label(),
         ITEM_TOGGLE,
         toggle_icon(),
-    );
+    )
 }
 
-fn show_top_menu() {
+fn show_top_menu() -> Result<()> {
     ListBuilder::new(i18n::tr_meta("name"))
         .on_select(ACT_TOP_SELECT)
         .item(toggle_label(), ITEM_TOGGLE, toggle_icon())
@@ -424,42 +426,43 @@ fn show_top_menu() {
             ITEM_SPEED,
             ui::UI_ICON_LEFTRIGHT,
         )
-        .replace();
+        .replace()
 }
 
-fn show_speed_slider() {
+fn show_speed_slider() -> Result<()> {
     SliderBuilder::new(i18n::tr_key("menu_speed"))
         .range(1, 100)
-        .initial(s().speed as i32)
+        .initial(SETTINGS.get().speed as i32)
         .step(5)
         .unit("%")
         .on_save(ACT_SPEED_SAVE)
-        .push();
+        .push()
 }
 
-fn show_count_slider() {
+fn show_count_slider() -> Result<()> {
     SliderBuilder::new(i18n::tr_key("menu_count"))
         .range(1, MAX_LEDS as i32)
-        .initial(s().count as i32)
+        .initial(SETTINGS.get().count as i32)
         .step(1)
         .on_save(ACT_COUNT_SAVE)
-        .push();
+        .push()
 }
 
-fn show_bright_slider() {
+fn show_bright_slider() -> Result<()> {
     SliderBuilder::new(i18n::tr_core("core.brightness"))
         .range(0, 255)
-        .initial(s().brightness as i32)
+        .initial(SETTINGS.get().brightness as i32)
         .step(5)
         .on_save(ACT_BRIGHT_SAVE)
-        .push();
+        .push()
 }
 
-fn show_color_picker() {
-    ui::push_color_picker(s().r, s().g, s().b, ACT_COLOR_SAVE);
+fn show_color_picker() -> Result<()> {
+    let cfg = SETTINGS.get();
+    ui::push_color_picker(cfg.r, cfg.g, cfg.b, ACT_COLOR_SAVE)
 }
 
-fn show_effect_menu() {
+fn show_effect_menu() -> Result<()> {
     ListBuilder::new(i18n::tr_key("menu_effect"))
         .on_select(ACT_EFFECT_SELECT)
         .item(i18n::tr_key("effect_rainbow"), 0, ui::UI_ICON_DIAMOND)
@@ -468,32 +471,49 @@ fn show_effect_menu() {
         .item(i18n::tr_key("effect_breathing"), 3, ui::UI_ICON_UPDOWN)
         .item(i18n::tr_key("effect_random"), 4, ui::UI_ICON_ALERT)
         .item(i18n::tr_key("effect_cpuload"), 5, ui::UI_ICON_BAR)
-        .push();
+        .push()
 }
 
-fn toast_saved() {
-    ui::push_toast(i18n::tr_core("core.saved"), ui::UI_ICON_SUCCESS, 600);
+fn toast_saved() -> Result<()> {
+    ui::push_toast(i18n::tr_core("core.saved"), ui::UI_ICON_SUCCESS, 600)
+}
+
+/// \brief Flip the LEDs on / off, apply it to the sleep inhibitor and the
+///        residency and persist it. Switching off blanks and releases the
+///        strip; switching on lets the next tick create it.
+fn toggle_enabled() -> Result<()> {
+    let enabled = !SETTINGS.get().enabled;
+    SETTINGS.borrow_mut().enabled = enabled;
+    update_caffeinate();
+    let released = if enabled { Ok(()) } else { strip_off() };
+    lifecycle::set_resident(enabled)?;
+    nvs::set_u32(NVS_ENABLED, enabled as u32)?;
+    released
 }
 
 // --- Lifecycle ------------------------------------------------------------
 
 /// \brief Lifecycle hook fired once when the plugin is loaded.
 ///
-/// Restores state from NVS, initialises the pixel strip, subscribes to
-/// sleep/wake events and registers the lockscreen quick action.
-/// \return `0` on success, `-1` if the strip cannot be initialised.
+/// Restores state from NVS, subscribes to sleep/wake events and registers the
+/// lockscreen quick action. The strip is created by the first tick with the
+/// LEDs on.
+/// \return `0`.
 #[no_mangle]
 pub extern "C" fn plugin_init() -> i32 {
-    load_state();
-    if pixel_strip::init(DATA_PIN, s().count as u16, pixel_strip::Format::Grb).is_err() {
-        log::error(TAG, "pixel_strip::init failed");
-        return -1;
-    }
-    let _ = event::subscribe(event::SYSTEM_SLEEP | event::SYSTEM_WAKE, ACT_EVENT);
-    let _ = lockscreen::register("menu_enable", ACT_LOCK_TOGGLE);
-    // The background/autoload capabilities are permission only; request actual
-    // residency so this strip driver keeps running (host API 0.8+).
-    let _ = lifecycle::set_resident(true);
+    let mut cfg = SETTINGS.get();
+    log::if_err(TAG, load_state(&mut cfg));
+    SETTINGS.set(cfg);
+    log::if_err(
+        TAG,
+        event::Subscription::new(event::SYSTEM_SLEEP | event::SYSTEM_WAKE, ACT_EVENT)
+            .map(|sub| EVENTS.set(Some(sub))),
+    );
+    log::if_err(TAG, lockscreen::register("menu_enable", ACT_LOCK_TOGGLE));
+    // The background/autoload capabilities are permission only. The strip
+    // driver stays resident only while the LEDs are switched on, so with the
+    // LEDs off the boot load ends right after this call.
+    log::if_err(TAG, lifecycle::set_resident(cfg.enabled));
     update_caffeinate();
     log::info(TAG, "grove_led initialised");
     0
@@ -501,13 +521,12 @@ pub extern "C" fn plugin_init() -> i32 {
 
 /// \brief Lifecycle hook fired once when the plugin is unloaded.
 ///
-/// Clears the strip and releases the RMT handle.
-/// \return `0` on success.
+/// Blanks and releases the strip and cancels the event subscription.
+/// \return `0`.
 #[no_mangle]
 pub extern "C" fn plugin_deinit() -> i32 {
-    let _ = pixel_strip::clear();
-    let _ = pixel_strip::refresh();
-    let _ = pixel_strip::deinit();
+    log::if_err(TAG, strip_off());
+    EVENTS.set(None);
     0
 }
 
@@ -517,7 +536,7 @@ pub extern "C" fn plugin_deinit() -> i32 {
 /// \return `0` on success.
 #[no_mangle]
 pub extern "C" fn plugin_on_enter() -> i32 {
-    show_top_menu();
+    log::if_err(TAG, show_top_menu());
     0
 }
 
@@ -530,19 +549,27 @@ pub extern "C" fn plugin_on_exit() -> i32 {
 
 /// \brief Background tick used to advance the animation.
 ///
-/// Skipped while the badge is asleep and rate-limited to one frame per
-/// `FRAME_INTERVAL_MS` milliseconds.
+/// Sends nothing while the LEDs are off or the badge is asleep, and renders
+/// at most one frame per `FRAME_INTERVAL_MS` milliseconds. Of a run of failed
+/// frames only the first is logged.
 /// \param uptime_ms Current uptime in milliseconds.
-/// \return `0` on success.
+/// \return `0`.
 #[no_mangle]
 pub extern "C" fn plugin_on_tick(uptime_ms: u64) -> i32 {
-    if s().sleeping {
+    let anim = ANIM.get();
+    if !SETTINGS.get().enabled
+        || anim.sleeping
+        || uptime_ms.saturating_sub(anim.last_frame_ms) < FRAME_INTERVAL_MS
+    {
         return 0;
     }
-    if uptime_ms.saturating_sub(s().last_frame_ms) < FRAME_INTERVAL_MS {
-        return 0;
+    ANIM.borrow_mut().last_frame_ms = uptime_ms;
+    let result = render_frame(uptime_ms);
+    let failed = result.is_err();
+    if !anim.failing {
+        log::if_err(TAG, result);
     }
-    render_frame(uptime_ms);
+    ANIM.borrow_mut().failing = failed;
     0
 }
 
@@ -553,89 +580,92 @@ pub extern "C" fn plugin_on_tick(uptime_ms: u64) -> i32 {
 /// \return `0` on success.
 #[no_mangle]
 pub extern "C" fn plugin_on_action(action_id: u32, idx: u32, _user_data: u32) -> i32 {
+    log::if_err(TAG, on_action(action_id, idx));
+    0
+}
+
+/// \brief Handle one action. A failed save skips the "saved" toast.
+fn on_action(action_id: u32, idx: u32) -> Result<()> {
     match action_id {
-        ACT_LOCK_TOGGLE => {
-            s().enabled = !s().enabled;
-            let _ = nvs::set_u32(NVS_ENABLED, s().enabled as u32);
-            if !s().enabled {
-                let _ = pixel_strip::clear();
-                let _ = pixel_strip::refresh();
-            }
-            update_caffeinate();
-        }
+        ACT_LOCK_TOGGLE => toggle_enabled()?,
         ACT_EVENT => match idx {
             ET_SYSTEM_SLEEP => {
-                s().sleeping = true;
-                let _ = pixel_strip::clear();
-                let _ = pixel_strip::refresh();
+                ANIM.borrow_mut().sleeping = true;
+                if pixel_strip::is_ready() {
+                    blank()?;
+                }
             }
             ET_SYSTEM_WAKE => {
-                s().sleeping = false;
+                ANIM.borrow_mut().sleeping = false;
             }
             _ => {}
         },
         ACT_TOP_SELECT => match idx {
             ITEM_TOGGLE => {
-                s().enabled = !s().enabled;
-                let _ = nvs::set_u32(NVS_ENABLED, s().enabled as u32);
-                if !s().enabled {
-                    let _ = pixel_strip::clear();
-                    let _ = pixel_strip::refresh();
-                }
-                update_caffeinate();
-                refresh_toggle_row();
+                log::if_err(TAG, toggle_enabled());
+                refresh_toggle_row()?;
             }
-            ITEM_COUNT => show_count_slider(),
-            ITEM_BRIGHT => show_bright_slider(),
-            ITEM_COLOR => show_color_picker(),
-            ITEM_EFFECT => show_effect_menu(),
-            ITEM_SPEED => show_speed_slider(),
+            ITEM_COUNT => show_count_slider()?,
+            ITEM_BRIGHT => show_bright_slider()?,
+            ITEM_COLOR => show_color_picker()?,
+            ITEM_EFFECT => show_effect_menu()?,
+            ITEM_SPEED => show_speed_slider()?,
             _ => {}
         },
         ACT_COUNT_SAVE => {
-            if let Some(v) = ui::consume_input_int() {
-                s().count = clamp_count(v.clamp(1, MAX_LEDS as i32) as u8);
-                let _ = nvs::set_u32(NVS_COUNT, s().count as u32);
-                let _ = pixel_strip::init(DATA_PIN, s().count as u16, pixel_strip::Format::Grb);
-                toast_saved();
+            if let Some(v) = ui::consume_input_int()? {
+                let count = clamp_count(v.clamp(1, MAX_LEDS as i32) as u8);
+                SETTINGS.borrow_mut().count = count;
+                nvs::set_u32(NVS_COUNT, count as u32)?;
+                // The next tick with the LEDs on creates the strip anew with
+                // the new length.
+                strip_off()?;
+                toast_saved()?;
             }
         }
         ACT_BRIGHT_SAVE => {
-            if let Some(v) = ui::consume_input_int() {
-                s().brightness = v.clamp(0, 255) as u8;
-                let _ = nvs::set_u32(NVS_BRIGHT, s().brightness as u32);
-                toast_saved();
+            if let Some(v) = ui::consume_input_int()? {
+                let brightness = v.clamp(0, 255) as u8;
+                SETTINGS.borrow_mut().brightness = brightness;
+                nvs::set_u32(NVS_BRIGHT, brightness as u32)?;
+                toast_saved()?;
             }
         }
         ACT_COLOR_SAVE => {
-            if let Some(packed) = ui::consume_input_int() {
+            if let Some(packed) = ui::consume_input_int()? {
                 let p = packed as u32;
-                s().r = ((p >> 16) & 0xFF) as u8;
-                s().g = ((p >> 8) & 0xFF) as u8;
-                s().b = (p & 0xFF) as u8;
-                s().effect = Effect::Static;
-                let _ = nvs::set_u32(NVS_R, s().r as u32);
-                let _ = nvs::set_u32(NVS_G, s().g as u32);
-                let _ = nvs::set_u32(NVS_B, s().b as u32);
-                let _ = nvs::set_u32(NVS_EFFECT, s().effect as u32);
+                let cfg = {
+                    let mut cfg = SETTINGS.borrow_mut();
+                    cfg.r = ((p >> 16) & 0xFF) as u8;
+                    cfg.g = ((p >> 8) & 0xFF) as u8;
+                    cfg.b = (p & 0xFF) as u8;
+                    cfg.effect = Effect::Static;
+                    *cfg
+                };
                 update_caffeinate();
-                toast_saved();
+                nvs::set_u32(NVS_R, cfg.r as u32)?;
+                nvs::set_u32(NVS_G, cfg.g as u32)?;
+                nvs::set_u32(NVS_B, cfg.b as u32)?;
+                nvs::set_u32(NVS_EFFECT, cfg.effect as u32)?;
+                toast_saved()?;
             }
         }
         ACT_EFFECT_SELECT => {
-            s().effect = Effect::from_u8(idx as u8);
-            let _ = nvs::set_u32(NVS_EFFECT, s().effect as u32);
+            let effect = Effect::from_u8(idx as u8);
+            SETTINGS.borrow_mut().effect = effect;
             update_caffeinate();
-            toast_saved();
+            nvs::set_u32(NVS_EFFECT, effect as u32)?;
+            toast_saved()?;
         }
         ACT_SPEED_SAVE => {
-            if let Some(v) = ui::consume_input_int() {
-                s().speed = (v as u8).clamp(1, 100);
-                let _ = nvs::set_u32(NVS_SPEED, s().speed as u32);
-                toast_saved();
+            if let Some(v) = ui::consume_input_int()? {
+                let speed = (v as u8).clamp(1, 100);
+                SETTINGS.borrow_mut().speed = speed;
+                nvs::set_u32(NVS_SPEED, speed as u32)?;
+                toast_saved()?;
             }
         }
         _ => {}
     }
-    0
+    Ok(())
 }

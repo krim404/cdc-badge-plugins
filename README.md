@@ -2,11 +2,11 @@
 
 WebAssembly plugins for [CDC Badge OS](https://github.com/krim404/cdc-badge-os) - the hardware security key based on ESP32-S3 and TROPIC01.
 
-Plugins run inside a sandboxed WAMR runtime on the badge and interact with the firmware through a stable C-ABI host API. They are uploaded as `.wasm` files over the serial command interface or through the web flasher - no firmware rebuild required.
+Plugins run inside a sandboxed WAMR runtime on the badge and interact with the firmware through a C-ABI host API. They are installed as `.wasm` files through the web installer or `tools/upload.py` of the firmware repo, without a firmware rebuild. On its first start, and again after the file changed, a plugin shows the permissions it requests once on the badge; <kbd>Y</kbd> confirms.
 
 ## Status
 
-Pre-alpha. Host API Level `0.6`. Breaking changes between minor versions until `1.0`.
+Pre-alpha. Host API level `0.9`, Rust SDK `cdc-badge-plugin` 0.9.0 (git tag `v0.9.0`). Breaking changes between minor versions until `1.0`. The firmware still loads a plugin built for an older level and shows a warning on its permissions page; a plugin that does not work any more has to be rebuilt against the current SDK.
 
 ## Repository Layout
 
@@ -18,13 +18,18 @@ sdk/
   plugin_template_rust/    Starting point for a new Rust plugin
   plugin_template_c/       Starting point for a new C plugin
 examples/                  Demo plugins kept short for learning
-plugins/                   Shipped plugins (catalog default)
+plugins/                   Shipped plugins (web installer catalog, except sdk_probe)
 webflasher/                WebSerial-based plugin installer (also hosted on GitHub Pages)
 docs/                      Getting started, API reference, manifest schema
 tools/
-  generate_catalog.py      Builds catalog.json from examples/ + plugins/ meta.json
-  validate_manifest.py     JSON schema validator
-.github/workflows/         CI for builds, releases, drift checks
+  build_all.sh             Builds every plugin into dist/
+  generate_catalog.py      Builds catalog.json from plugins/ meta.json, with SHA-256 and size per file
+  validate_manifest.py     Manifest checks (fields, ids, capabilities, pins)
+  print_cmd.py             Sends print jobs to the thermo_printer plugin over the network or serial
+  gen_gfx_fonts.py         Generates the firmware font tables of the congress preview build
+  tests/                   pytest suite for the tools
+.github/workflows/         CI for tests, builds, releases, drift checks (GitHub)
+.gitlab-ci.yml             CI for tests, builds, releases and pages (GitLab)
 ```
 
 ## Plugins
@@ -32,26 +37,40 @@ tools/
 ### `examples/` - learning material
 
 Compact plugins focused on one or two host API areas each. Read these first
-when porting your own plugin.
+when porting your own plugin. They are built and published with every release
+but are not in the web installer; install them with `tools/upload.py` from the
+firmware repo.
 
 | Plugin | Capabilities | What it shows |
 |--------|--------------|---------------|
 | `hello_world` | (none) | Lifecycle skeleton, toast output, i18n string lookup. The smallest possible plugin. |
-| `battery_widget` | (none) | Polling the read-only Power API and rendering a live widget. |
+| `battery_widget` | (none) | Reading the Power API once and showing the battery state in an info view. |
 | `grove_blink` | `grove` | GPIO output on the Grove port and a simple ListView toggle driven by key events. |
-| `gpio_mqtt` | `wifi`, `socket`, `grove`, `sao`, `nvs_namespace`, `ui_exclusive` | GPIO input polling, MQTT 3.1.1 publish over generic TCP sockets, Canvas status view, and NVS-persisted settings. |
-| `news_feed` | `wifi`, `http`, `nvs_namespace`, `ui_exclusive` | Wi-Fi prerequisite handling, HTTP fetch, Atom/RSS parsing, NVS-persisted feed URL with T9 editing, reload on key press. |
+| `gpio_mqtt` | `wifi`, `socket`, `grove`, `sao`, `gpio_pins` (header pins 4, 5, 6, 7, 9, 14, 40), `prevent_sleep`, `rmem`, `nvs_namespace` | GPIO input polling, MQTT 3.1.1 publish over generic TCP sockets, Canvas status view, NVS-persisted settings and the broker password in secure memory. |
+| `news_feed` | `wifi`, `http`, `nvs_namespace` | Wi-Fi prerequisite handling, HTTP fetch, Atom/RSS parsing, NVS-persisted feed URL with T9 editing, reload on key press. |
+| `sci_calc` | `vfat`, `nvs_namespace` | Calculator engine with host tests, canvas long-press keys, a categorized function menu and a tape export to the vFAT folder. |
+| `canvas_demo` | (none) | Canvas primitives, bitmaps, CP437 symbols, shades, elements, host-driven tweens, sprites, z-order layers and a frame sequence, one page per Y. |
+| `mini_messenger` | `ble`, `message_types` | Sending and receiving short text to and from nearby badges through the firmware's message transfer. |
+| `print_counter` | `wifi`, `http`, `background`, `nvs_namespace` | Fetching a URL, printing the response through the `thermo_print` external feature and advancing a counter in the URL after each print. |
 
 ### `plugins/` - shipped in the default catalog
 
 Full-UX plugins with persistence, settings menus, and i18n. Heavier than the
-examples but still framed as reference implementations.
+examples but still framed as reference implementations. All of them except
+`sdk_probe` are in the web installer's catalog; `sdk_probe` is installed with
+`tools/upload.py` like the examples.
 
 | Plugin | Capabilities | What it does |
 |--------|--------------|--------------|
-| `grove_led` | `background`, `pixel_strip`, `nvs_namespace` | Controls a WS2813 strip on the Grove port. Settings menu for count, brightness, color, and effects (rainbow, static, blink, breathing). Runs in the background. |
-| `home_assistant` | `wifi`, `http`, `rmem` (token), `nvs_namespace` | Toggles a curated list of Home Assistant lights and switches via the REST API. Settings menu, favorites flow, token stored in secure memory. Long-lived access tokens are unpleasant to type on T9, so paste them over serial with `PASTE <token>` while the API-key input field is open on the badge. |
-| `ble_scanner` | `ble`, `prevent_sleep`, `vfat` | Continuously scans for BLE devices, sorted by RSSI with a per-device sighting counter. |
+| `grove_led` | `background`, `autoload`, `prevent_sleep`, `pixel_strip`, `grove`, `nvs_namespace` | Controls a WS2812/WS2813/SK6812 strip on the Grove port. Settings menu for count, brightness, color, effect (rainbow, static, blink, breathing, random, CPU load) and speed, plus a lock-screen toggle. Loads at boot and stays in the background only while the LEDs are switched on; with the LEDs off it sends nothing on the pin. |
+| `home_assistant` | `wifi`, `http`, `rmem` (token), `nvs_namespace` | Home Assistant favorites (lights, switches, scenes, scripts, buttons, covers, climate, sensors) via the REST API, with browse, light, cover and climate editors. Token stored in secure memory. Long-lived access tokens are unpleasant to type on T9, so paste them over serial with `PASTE <token>` while the API-key input field is open on the badge. |
+| `congress` | `wifi`, `http`, `vfat`, `alarm`, `ble`, `message_types`, `rmem` (feed URLs), `nvs_namespace` | Chaos Communication Congress schedule from the hub iCal feed: start menu with My plan (favorites, hub favorites, alarms and an extra iCal feed, for example shifts), the schedule of each day opened at the current time, and Info & Sync; talk details, alarms before talks, favorite exchange with friends' badges, weather and infodesk posts. Agent commands through `PLUGIN CMD congress` (see `plugins/congress/AGENT.md`). |
+| `ble_scanner` | `ble`, `prevent_sleep`, `vfat` | Scans for BLE devices for 2 s every 60 s with a per-device sighting counter; leaving writes an export file and keeps the newest 20 (see `plugins/ble_scanner/EXPORT.md`). |
+| `matrix` | `wifi`, `http`, `prevent_sleep`, `rmem` (credentials, keys), `nvs_namespace` | Matrix chat client for text messages, also in end-to-end-encrypted rooms. Devices are not verified, so the homeserver has to be trusted (see `plugins/matrix/README.md`). |
+| `thermo_printer` | `ble`, `vcard`, `vfat`, `wifi`, `net_listen`, `background`, `autoload`, `message_types`, `provides` (`thermo_print`), `nvs_namespace` | Prints vCards, QR codes and files on BLE thermal cat printers and provides the `thermo_print` feature to other plugins. Optional TCP print server (port 9100), off until switched on in the plugin (see `plugins/thermo_printer/README.md`). |
+| `webserver` | `net_listen`, `wifi`, `vfat`, `background`, `autoload`, `nvs_namespace` | Serves the files of its vFAT folder over HTTP on port 80, off until switched on in the plugin. |
+| `name_badge` | `prevent_sleep`, `nvs_namespace` | Animated name tag: one line of text with eight rotating e-paper effects. |
+| `snake` | `nvs_namespace` | Snake with animated sprites, 5 speed levels and a high score per level. |
 | `sdk_probe` | (many) | Serial diagnostic that exercises every SDK binding once. Reference for the full capability surface. |
 
 #### A note on `home_assistant`
@@ -66,24 +85,112 @@ slice (a handful of switchable entities, REST authentication, persistent
 favorites) to demonstrate how a real-world networked plugin is structured.
 Treat it as a recipe to adapt, not a product.
 
+## Build
+
+`rust-toolchain.toml` pins Rust 1.100.1 with the `wasm32-unknown-unknown` target;
+rustup installs it on first use. Crate versions come from `Cargo.lock`, so every build
+uses `--locked`.
+
+```bash
+./tools/build_all.sh                       # every plugin into dist/, plus the template check
+cargo build --locked --release --target wasm32-unknown-unknown -p hello_world
+cargo test --locked --workspace --exclude matrix
+cargo test --locked -p matrix
+cargo test --locked -p congress --features preview
+python -m pytest -q tools/tests
+```
+
+`matrix` is a `std` crate and builds and tests on its own; the other plugins are
+`no_std`. `tools/generate_catalog.py` writes the web installer's `catalog.json` from
+`plugins/*/meta.json`, with SHA-256 and size per file, and leaves out `sdk_probe`.
+
 ## Quickstart
 
 Copy `sdk/plugin_template_rust/` to a new directory, rename `my_plugin`, edit
-`meta.json`, then build and install. The full build and install flow lives in
+`meta.json`, then build and install. The template depends on the SDK at git tag
+`v0.9.0`. The full build and install flow lives in
 [docs/getting_started.md](docs/getting_started.md).
 
 ## Host API Reference
 
 The canonical contract between plugin and firmware is
-[`sdk/host_api.h`](sdk/host_api.h) - mirrored byte-identical from
-[the firmware repo's source](https://github.com/krim404/cdc-badge-os/blob/release/components/plugin_manager/include/plugin_manager/host_api.h)
-by a CI drift check. The Rust SDK auto-derives its constants from this file
-via `build.rs`, so there is one source of truth. The compatibility rule and
+[`sdk/host_api.h`](sdk/host_api.h), a byte-identical copy of
+[the firmware repo's source](https://github.com/krim404/cdc-badge-os/blob/release/components/plugin_manager/include/plugin_manager/host_api.h).
+A CI drift check compares the two and fails on any difference or when the
+firmware header cannot be fetched. The Rust SDK generates its constants and
+host function declarations from this file in `build.rs` and checks every
+struct layout against it at compile time, so there is one source of truth. The compatibility rule and
 return codes are documented in [docs/host_api_reference.md](docs/host_api_reference.md).
 
 The curated reference is at **https://krim404.github.io/cdc-badge-os/dev/host-api/**,
 with the full Doxygen rendering of `host_api.h` (refreshed on every firmware push)
 at **https://krim404.github.io/cdc-badge-os/api/host__api_8h.html**.
+
+## Third-party licenses
+
+The published `.wasm` files contain the Rust crates below (versions from `Cargo.lock`; build-time
+crates such as proc macros are not part of them). Each crate ships its license text in its source
+package on crates.io.
+
+| Crate | Version | License | Used by |
+|---|---|---|---|
+| `aead` | 0.6.1 | MIT OR Apache-2.0 | matrix |
+| `aes` | 0.9.4 | MIT OR Apache-2.0 | matrix |
+| `arrayvec` | 0.7.9 | MIT OR Apache-2.0 | matrix |
+| `base16ct` | 1.0.0 | Apache-2.0 OR MIT | matrix |
+| `base64` | 0.23.1 | MIT OR Apache-2.0 | matrix |
+| `base64ct` | 1.8.3 | Apache-2.0 OR MIT | matrix |
+| `block-buffer` | 0.12.2 | MIT OR Apache-2.0 | matrix |
+| `block-padding` | 0.4.2 | MIT OR Apache-2.0 | matrix |
+| `bytes` | 1.12.2 | MIT | matrix |
+| `cbc` | 0.2.1 | MIT OR Apache-2.0 | matrix |
+| `cfg-if` | 1.0.5 | MIT OR Apache-2.0 | all plugins (SDK allocator), matrix |
+| `chacha20` | 0.10.2 | MIT OR Apache-2.0 | matrix |
+| `chacha20poly1305` | 0.11.0 | Apache-2.0 OR MIT | matrix |
+| `cipher` | 0.5.2 | MIT OR Apache-2.0 | matrix |
+| `cmov` | 0.5.4 | Apache-2.0 OR MIT | matrix |
+| `const-oid` | 0.10.3 | Apache-2.0 OR MIT | matrix |
+| `cpubits` | 0.1.1 | MIT OR Apache-2.0 | matrix |
+| `crypto-common` | 0.2.2 | MIT OR Apache-2.0 | matrix |
+| `ctr` | 0.10.1 | MIT OR Apache-2.0 | matrix |
+| `ctutils` | 0.4.9 | Apache-2.0 OR MIT | matrix |
+| `curve25519-dalek` | 5.1.0 | BSD-3-Clause | matrix |
+| `digest` | 0.11.3 | MIT OR Apache-2.0 | matrix |
+| `dlmalloc` | 0.2.14 | MIT OR Apache-2.0 | all plugins (SDK allocator) |
+| `ed25519` | 3.0.0 | Apache-2.0 OR MIT | matrix |
+| `ed25519-dalek` | 3.0.0 | BSD-3-Clause | matrix |
+| `getrandom` | 0.4.4 | MIT OR Apache-2.0 | matrix |
+| `hkdf` | 0.13.0 | MIT OR Apache-2.0 | matrix |
+| `hmac` | 0.13.0 | MIT OR Apache-2.0 | matrix |
+| `hpke` | 0.15.2 | MIT OR Apache-2.0 | matrix |
+| `hybrid-array` | 0.4.16 | MIT OR Apache-2.0 | matrix |
+| `inout` | 0.2.6 | MIT OR Apache-2.0 | matrix |
+| `itoa` | 1.0.19 | MIT OR Apache-2.0 | congress, home_assistant, matrix |
+| `libm` | 0.2.16 | MIT | sci_calc |
+| `matrix-pickle` | 0.2.3 | Apache-2.0 | matrix |
+| `memchr` | 2.8.4 | Unlicense OR MIT | congress, home_assistant, matrix |
+| `poly1305` | 0.9.1 | Apache-2.0 OR MIT | matrix |
+| `prost` | 0.14.6 | Apache-2.0 | matrix |
+| `rand` | 0.10.5 | MIT OR Apache-2.0 | matrix |
+| `rand_core` | 0.10.1 | MIT OR Apache-2.0 | matrix |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | congress, home_assistant, matrix |
+| `serde_bytes` | 0.11.19 | MIT OR Apache-2.0 | matrix |
+| `serde_core` | 1.0.230 | MIT OR Apache-2.0 | congress, home_assistant, matrix |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | congress, home_assistant, matrix |
+| `serdect` | 0.4.3 | Apache-2.0 OR MIT | matrix |
+| `sha2` | 0.11.3 | MIT OR Apache-2.0 | matrix |
+| `signature` | 3.0.0 | Apache-2.0 OR MIT | matrix |
+| `subtle` | 2.6.1 | BSD-3-Clause | matrix |
+| `thiserror` | 2.0.21 | MIT OR Apache-2.0 | matrix |
+| `typenum` | 1.20.1 | MIT OR Apache-2.0 | matrix |
+| `universal-hash` | 0.6.1 | MIT OR Apache-2.0 | matrix |
+| `vodozemac` | 0.12.0 | Apache-2.0 | matrix |
+| `x25519-dalek` | 3.0.0 | BSD-3-Clause | matrix |
+| `zeroize` | 1.9.2 | Apache-2.0 OR MIT | matrix |
+| `zmij` | 1.0.23 | MIT | congress, home_assistant, matrix |
+
+The firmware and the web flasher of CDC Badge OS list their own third-party code on the
+[Third-party licenses](https://krim404.github.io/cdc-badge-os/dev/third-party-licenses/) page.
 
 ## License
 

@@ -1,4 +1,8 @@
 # getrandom has no entropy source on wasm32-unknown-unknown; the matrix plugin
 # provides one (plugins/matrix/src/getrandom_shim.rs).
+#
+# Shadow stack of every plugin: 32 KiB. wasm-ld places it below the data, so an
+# overflow traps instead of overwriting data. The matrix plugin sets its own
+# size in plugins/matrix/build.rs.
 [target.wasm32-unknown-unknown]
-rustflags = ["--cfg", 'getrandom_backend="custom"']
+rustflags = ["--cfg", 'getrandom_backend="custom"', "-C", "link-arg=-zstack-size=32768"]

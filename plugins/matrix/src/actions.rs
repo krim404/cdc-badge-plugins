@@ -32,7 +32,7 @@ pub const ACT_SYS_SELECT: u32 = 30; // a field row was picked
 pub const ACT_SYS_USER_DONE: u32 = 31;
 pub const ACT_SYS_PASS_DONE: u32 = 32;
 pub const ACT_SYS_SRV_DONE: u32 = 33;
-pub const ACT_SYS_KEY_DONE: u32 = 34; // recovery key (used by E2EE, stored now)
+pub const ACT_SYS_KEY_DONE: u32 = 34; // recovery key (unlocks the key backup)
 pub const ACT_SYS_RESET_CONFIRM: u32 = 35;
 
 // System list row item ids (user_data for ACT_SYS_SELECT).
@@ -42,6 +42,7 @@ pub const SYS_SRV: u32 = 3;
 pub const SYS_KEY: u32 = 4;
 pub const SYS_LOGIN: u32 = 5;
 pub const SYS_RESET: u32 = 6;
+pub const SYS_E2EE_INFO: u32 = 7; // shows what end-to-end encryption here does not check
 
 // Chat view.
 pub const ACT_CHAT_KEY: u32 = 40; // canvas key callback (user_data = ASCII key code)

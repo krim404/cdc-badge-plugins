@@ -4,7 +4,10 @@
 # Sources: examples/ (demo plugins) + plugins/ (shipped plugins).
 # Output:  dist/<plugin_id>.wasm + dist/<plugin_id>.meta.json
 #          dist/<plugin_id>.lang.json (when a translation file is present)
-# Requires: rustup with the wasm32-unknown-unknown target, optional wasm-opt.
+# Checks:  every staged manifest, that the module's initial linear memory
+#          fits its linear_memory_kb, and that sdk/plugin_template_rust builds.
+# Requires: rustup (installs the toolchain of rust-toolchain.toml), optional
+#          wasm-opt. Crate versions come from Cargo.lock (--locked).
 
 set -euo pipefail
 
@@ -27,8 +30,20 @@ cd "${REPO_ROOT}"
 # across the shared cdc-badge-plugin / serde_json deps and leaks std into the
 # no_std plugins (duplicate panic_impl). Build the no_std plugins together, then
 # matrix on its own.
-cargo build --release --target wasm32-unknown-unknown --workspace --exclude matrix
-cargo build --release --target wasm32-unknown-unknown -p matrix
+cargo build --locked --release --target wasm32-unknown-unknown --workspace --exclude matrix
+cargo build --locked --release --target wasm32-unknown-unknown -p matrix
+
+# The Rust template builds as a copied directory would, with its SDK git
+# dependency pointed at the SDK of this checkout and the crate versions of
+# Cargo.lock.
+TEMPLATE_DIR="$(mktemp -d)"
+trap 'rm -rf "${TEMPLATE_DIR}"' EXIT
+cp -R "${REPO_ROOT}/sdk/plugin_template_rust/." "${REPO_ROOT}/rust-toolchain.toml" "${REPO_ROOT}/Cargo.lock" "${TEMPLATE_DIR}/"
+sed -E "s#git = \"https://github.com/krim404/cdc-badge-plugins\"(, (tag|rev) = \"[^\"]*\")?#path = \"${REPO_ROOT}/sdk/cdc-badge-plugin\"#" \
+  "${REPO_ROOT}/sdk/plugin_template_rust/Cargo.toml" > "${TEMPLATE_DIR}/Cargo.toml"
+grep -q "path = \"${REPO_ROOT}/sdk/cdc-badge-plugin\"" "${TEMPLATE_DIR}/Cargo.toml"
+(cd "${TEMPLATE_DIR}" && cargo build --release --target wasm32-unknown-unknown --offline)
+echo "built plugin_template_rust"
 
 WASM_OPT="$(command -v wasm-opt || true)"
 
@@ -45,8 +60,8 @@ for dir in "${REPO_ROOT}"/examples/*/ "${REPO_ROOT}"/plugins/*/; do
   fi
 
   if [[ ! -f "${wasm_file}" ]]; then
-    echo "skip ${plugin_id}: no built wasm artifact"
-    continue
+    echo "error: ${plugin_id} has a meta.json but no built ${wasm_file}." >&2
+    exit 1
   fi
 
   manifest_id="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['id'])" "${meta_file}")"
@@ -74,7 +89,7 @@ for dir in "${REPO_ROOT}"/examples/*/ "${REPO_ROOT}"/plugins/*/; do
   size_kb=$(( $(wc -c < "${out_wasm}") / 1024 ))
   echo "built ${plugin_id}: ${size_kb} KB"
 
-  python3 "${REPO_ROOT}/tools/validate_manifest.py" "${out_meta}"
+  python3 "${REPO_ROOT}/tools/validate_manifest.py" --wasm "${out_wasm}" "${out_meta}"
 done
 
 echo "All built into ${DIST_DIR}"

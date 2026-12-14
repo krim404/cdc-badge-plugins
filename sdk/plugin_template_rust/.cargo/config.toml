@@ -1,0 +1,5 @@
+# Shadow stack of the plugin: 32 KiB, below the data, so an overflow traps.
+# Stack plus data make the module's initial memory, which must fit
+# linear_memory_kb in meta.json (see docs/manifest_schema.md).
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=-zstack-size=32768"]

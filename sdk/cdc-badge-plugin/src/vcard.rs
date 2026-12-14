@@ -8,31 +8,28 @@
 //! sorted position (the firmware's list order), 0-based. Write operations
 //! re-sort the store, so re-read positions after any mutation.
 
-use crate::{check, Error, Result};
+use crate::{check, ffi, optional, Error, Result};
 use alloc::string::String;
-use alloc::vec::Vec;
 use core::ffi::{c_char, c_int};
 
 /// Maximum vCard text length including the NUL (`HOST_VCARD_MAX_LEN`,
 /// generated from the header by build.rs so it cannot drift).
 pub const VCARD_MAX_LEN: usize = crate::ffi::HOST_VCARD_MAX_LEN as usize;
 
-fn read_string(f: impl FnOnce(*mut c_char, usize) -> c_int) -> Option<String> {
-    let mut buf = Vec::<u8>::with_capacity(VCARD_MAX_LEN + 1);
-    let n = unsafe {
-        buf.set_len(VCARD_MAX_LEN + 1);
-        f(buf.as_mut_ptr() as *mut c_char, VCARD_MAX_LEN + 1)
-    };
-    if n <= 0 {
-        return None;
-    }
-    buf.truncate(n as usize);
-    Some(String::from_utf8_lossy(&buf).into_owned())
+/// The vCard text a host call writes into a buffer of
+/// `VCARD_MAX_LEN + 1` bytes.
+fn read_string(f: impl FnOnce(*mut c_char, usize) -> c_int) -> Result<String> {
+    let bytes = crate::host_read(VCARD_MAX_LEN + 1, |buf, cap| f(buf.cast(), cap))?;
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    Ok(String::from_utf8_lossy(&bytes[..end]).into_owned())
 }
 
-/// \brief The badge's own vCard text, or `None` when not set.
-pub fn own() -> Option<String> {
-    read_string(|buf, size| unsafe { host_vcard_get_own(buf, size) })
+/// \brief The badge's own vCard text.
+/// \return The text, `Ok(None)` when no own card is set, `Err` on failure.
+pub fn own() -> Result<Option<String>> {
+    optional(read_string(|buf, size| unsafe {
+        ffi::host_vcard_get_own(buf, size)
+    }))
 }
 
 /// \brief Set / replace the badge's own vCard (vCard 4.0 UTF-8 text).
@@ -40,27 +37,28 @@ pub fn set_own(vcard: &str) -> Result<()> {
     if vcard.is_empty() || vcard.len() >= VCARD_MAX_LEN {
         return Err(Error::InvalidArg);
     }
-    check(unsafe { host_vcard_set_own(vcard.as_ptr() as *const c_char, vcard.len()) })
+    check(unsafe { ffi::host_vcard_set_own(vcard.as_ptr() as *const c_char, vcard.len()) })
 }
 
 /// \brief Number of received vCards in the store.
-pub fn received_count() -> u16 {
-    let n = unsafe { host_vcard_received_count() };
+pub fn received_count() -> Result<u16> {
+    let n = unsafe { ffi::host_vcard_received_count() };
     if n < 0 {
-        0
-    } else {
-        n as u16
+        return Err(Error::from_code(n));
     }
+    u16::try_from(n).map_err(|_| Error::Generic)
 }
 
 /// \brief The received vCard text at sorted position `index`.
-pub fn received(index: u16) -> Option<String> {
-    read_string(|buf, size| unsafe { host_vcard_received_get(index, buf, size) })
+/// \return The text, `Err(Error::NotFound)` for a bad index.
+pub fn received(index: u16) -> Result<String> {
+    read_string(|buf, size| unsafe { ffi::host_vcard_received_get(index, buf, size) })
 }
 
 /// \brief The display name of the received vCard at sorted position `index`.
-pub fn received_display(index: u16) -> Option<String> {
-    read_string(|buf, size| unsafe { host_vcard_received_display(index, buf, size) })
+/// \return The name, `Err(Error::NotFound)` for a bad index.
+pub fn received_display(index: u16) -> Result<String> {
+    read_string(|buf, size| unsafe { ffi::host_vcard_received_display(index, buf, size) })
 }
 
 /// \brief Store a new received vCard.
@@ -71,7 +69,7 @@ pub fn received_add(vcard: &str) -> Result<()> {
     if vcard.is_empty() || vcard.len() >= VCARD_MAX_LEN {
         return Err(Error::InvalidArg);
     }
-    check(unsafe { host_vcard_received_add(vcard.as_ptr() as *const c_char, vcard.len()) })
+    check(unsafe { ffi::host_vcard_received_add(vcard.as_ptr() as *const c_char, vcard.len()) })
 }
 
 /// \brief Overwrite the received vCard at sorted position `index`.
@@ -80,23 +78,11 @@ pub fn received_update(index: u16, vcard: &str) -> Result<()> {
         return Err(Error::InvalidArg);
     }
     check(unsafe {
-        host_vcard_received_update(index, vcard.as_ptr() as *const c_char, vcard.len())
+        ffi::host_vcard_received_update(index, vcard.as_ptr() as *const c_char, vcard.len())
     })
 }
 
 /// \brief Delete the received vCard at sorted position `index`.
 pub fn received_delete(index: u16) -> Result<()> {
-    check(unsafe { host_vcard_received_delete(index) })
-}
-
-#[link(wasm_import_module = "cdc")]
-extern "C" {
-    fn host_vcard_get_own(out: *mut c_char, out_size: usize) -> c_int;
-    fn host_vcard_received_count() -> c_int;
-    fn host_vcard_received_get(index: u16, out: *mut c_char, out_size: usize) -> c_int;
-    fn host_vcard_received_display(index: u16, out: *mut c_char, out_size: usize) -> c_int;
-    fn host_vcard_set_own(vcard: *const c_char, len: usize) -> c_int;
-    fn host_vcard_received_add(vcard: *const c_char, len: usize) -> c_int;
-    fn host_vcard_received_update(index: u16, vcard: *const c_char, len: usize) -> c_int;
-    fn host_vcard_received_delete(index: u16) -> c_int;
+    check(unsafe { ffi::host_vcard_received_delete(index) })
 }

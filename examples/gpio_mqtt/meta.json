@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "author": "krim",
   "icon": "info",
-  "host_api_level_min": "0.7",
-  "linear_memory_kb": 96,
+  "host_api_level_min": "0.9",
+  "linear_memory_kb": 192,
   "i18n": {
     "default_language": "en",
     "meta": {
@@ -22,6 +22,10 @@
       "mqtt_url": { "en": "MQTT server URL" },
       "username": { "en": "Username" },
       "password": { "en": "Password" },
+      "password_clear": { "en": "Clear password" },
+      "saved": { "en": "Saved" },
+      "save_failed": { "en": "Save failed" },
+      "unencrypted": { "en": "unencrypted" },
       "topic": { "en": "Topic" },
       "hint_main": { "en": "[3] Settings [N] Back" }
     }
@@ -31,8 +35,7 @@
     "socket": true,
     "grove": true,
     "sao": true,
-    "gpio_pins": [4, 5, 6, 7, 9, 14, 38, 40, 43, 44],
-    "ui_exclusive": true,
+    "gpio_pins": [4, 5, 6, 7, 9, 14, 40],
     "prevent_sleep": true,
     "nvs_namespace": "plg_gpio_mqtt",
     "rmem": ["mqtt_pass"]

@@ -5,15 +5,17 @@ Capabilities answer the question **"what is this plugin allowed to do?"**. They 
 ## Static checks at load
 
 - `host_api_level_min` matches the firmware's level
-- `linear_memory_kb` is within `[16, 4096]`
+- `linear_memory_kb` is within `[16, 4096]`; rounded up to whole 64 KB pages it caps the plugin's linear memory
+- `i2c_bus` does not name bus 0 (charger and IO expander)
 - `rmem` names are 1-15 chars (the on-chip name field holds 16 bytes incl. NUL); declaring `rmem` requires also declaring `nvs_namespace`
 - `ecc` names are 1-15 chars; the host maps each to a slot in a reserved plugin ECC pool (plugins never name a physical slot)
-- each `ble_service_uuids` entry is a 128-bit lowercase UUID (`8-4-4-4-12` hex with dashes)
-- `nvs_namespace` starts with `plg_` or `plugin_`, is `[a-z0-9_]` only, and is at most 15 chars. The prefix is mandatory: it isolates plugin NVS from system namespaces such as `nvs.net80211` (WiFi credentials), `wifi` or `display` so a plugin cannot read or overwrite them
+- each `ble_service_uuids` entry is a 128-bit lowercase UUID (`8-4-4-4-12` hex with dashes); `host_ble_register_service` accepts only a listed UUID, never a Bluetooth SIG 16-bit UUID or a firmware service (BLE console, 2FA challenge-response, message transfer)
+- `nvs_namespace` is `plg_<id>` cut to 15 chars, or starts with it, is `[a-z0-9_]` only, and is at most 15 chars. Without `nvs_namespace` the plugin uses `plg_<id>` cut to 15 chars. The prefix binds the namespace to the plugin: no plugin reaches system namespaces such as `nvs.net80211` (WiFi credentials) or another plugin's data. Two installed plugins with the same namespace both refuse to start. Uninstalling a plugin erases its namespace
+- `gpio_pins`, `pwm_pins` and `adc_pins` name only pins of the plugin whitelist: 2, 3 (Grove), 4, 5, 6, 7, 9, 14, 40 (header), 15, 16 (SAO), 43, 44 (header, only while the firmware has no UART console). All other pins, including GPIO 38 (secure element interrupt), are reserved
 
 ## Runtime enforcement
 
-When a plugin calls a host function whose access is gated by a capability, the host checks the declared list before performing the action. A denial returns `HOST_ERR_NO_CAPABILITY` and writes an entry to the badge log. The plugin keeps running.
+When a plugin calls a host function whose access is gated by a capability, the host checks the declared list before performing the action. A denial returns `HOST_ERR_NO_CAPABILITY`. The plugin keeps running.
 
 Examples:
 
@@ -23,21 +25,44 @@ Examples:
 | `host_ecc_*(name, ...)` (`generate`/`pubkey`/`delete`/`ecdsa_sign`/`eddsa_sign`/...) | `ecc` must contain `name` |
 | `host_wifi_request()` | `wifi: true` |
 | `host_http_open(...)` | `http: true` |
-| `host_socket_*` | `socket: true` |
+| `host_browser_open(url)` | `http: true` |
+| `host_socket_*` | `socket: true`; read, write and close of a connection taken with `host_net_accept` need only `net_listen: true` |
 | `host_display_*` low-level GFX | `display_lowlevel: true` |
-| `host_ble_*` (GATT server + central) | `ble: true` |
+| `host_ble_*` (GATT server + central) | `ble: true`; plugin characteristics need a paired, encrypted link; central functions act only on the link the plugin opened with `host_ble_connect` |
 | `host_vcard_*` (own + received vCard store) | `vcard: true` |
+| `host_alarm_*` (alarms of the plugin) | `alarm: true` |
 | `host_ext_feature_register_handler(name, ...)` | `provides` must contain `name` |
 | `host_net_listen/accept/close` (inbound TCP server) | `net_listen: true` |
 | `host_msg_*` (badge-to-badge message transfer) | `ble: true` **and** a non-empty `message_types` |
 | `host_usb_cdc_*` | `usb_cdc: true` |
-| vFAT file storage (`host_fs_*`) | `vfat: true` |
-| `host_gpio_*` | pin in `gpio_pins`, or `grove: true` for GPIO 2/3, or `sao: true` for GPIO 15/16 |
-| `host_gpio_pwm_*` | pin in `pwm_pins` |
-| `host_adc_read(pin, ...)` | pin in `adc_pins` |
+| vFAT file storage (`host_fs_*`) | `vfat: true`; within the [storage limits](#storage-limits) |
+| `host_gpio_*` | pin in `gpio_pins`, `pwm_pins` or `adc_pins`, or `grove: true` for GPIO 2/3, or `sao: true` for GPIO 15/16 |
+| `host_pixel_strip_*` | `pixel_strip: true`; the data pin is granted like a `host_gpio_*` pin and held by the strip owner |
+| `host_gpio_pwm_*` | pin granted as for `host_gpio_*` |
+| `host_adc_read(pin, ...)` | pin granted as for `host_gpio_*` |
 | `host_i2c_*` | bus in `i2c_bus` (bus 0 is reserved) |
 | `host_sao_eeprom_*` | `sao: true` (uses I2C1 0x50 transparently) |
-| `host_nvs_*` | always permitted, but isolated to the declared `nvs_namespace` |
+| `host_nvs_*` | always permitted, but isolated to the declared `nvs_namespace`; within the [storage limits](#storage-limits) |
+
+## Storage limits
+
+NVS and file storage are limited per plugin. A write past a limit fails with
+`HOST_ERR_NO_MEMORY` (`Error::NoMemory` in Rust) and writes nothing. There is no
+rate limit.
+
+| Store | Limits |
+|-------|--------|
+| NVS (`host_nvs_set_*`) | One value (blob or string) at most 64 KiB. The namespace at most 160 KiB, counted in 32-byte NVS entries. |
+| Files in `/vfat/data/<id>/` (`host_fs_write`) | One file at most 128 KiB. The folder at most 512 KiB, counted in 4 KiB clusters with at least one cluster per file, so at most 128 files. |
+
+- The NVS count is an estimate. An overwrite needs room for the old and the new
+  copy, so a plugin at its NVS quota cannot overwrite even a `u32` until it
+  erases a key.
+- Files a user copies into the plugin's data folder over USB mass storage count
+  toward the plugin's file quota.
+- The limits apply to each plugin on its own. Several plugins together can still
+  fill the shared NVS partition (about 284 KiB) or the 2 MiB vFAT partition, so
+  a write can also fail when the partition is full.
 
 ## Behavioral capabilities
 
@@ -48,25 +73,27 @@ gating a specific call:
 |------------|--------|
 | `background` | **Permission** to stay loaded and keep receiving `plugin_on_tick` after the user leaves it. The plugin must call `lifecycle::set_resident(true)` to actually stay resident; otherwise it is torn down on leave. |
 | `autoload` | **Permission** to be loaded at boot (headless, runs `plugin_init`). The plugin must call `lifecycle::set_resident(true)` in `plugin_init` to remain resident afterward; otherwise it is unloaded right after init. Orthogonal to `background`. See [Plugin Lifecycle](plugin_lifecycle.md). |
-| `net_listen` | Permission to run an inbound TCP listener with `net::listen(port, action)`; accepted connections use the normal `socket` read/write/close. |
-| `prevent_sleep` | While the plugin is loaded (foreground or background), the badge skips the lock-screen light sleep. The host registers a sleep inhibitor for the plugin on load and releases it on unload, so the caffeinated icon shows on the lock screen. Deep sleep triggered by the user is unaffected. |
+| `net_listen` | Permission to run an inbound TCP listener with `net::listen(port, action)`; accepted connections use the normal `socket` read/write/close. There is one listener for all plugins: while one plugin listens (for example `thermo_printer` on port 9100), `net::listen` of another (for example `webserver`) fails with `Busy`, as does a port in use. A connection not accepted within 5 s is closed. |
+| `prevent_sleep` | While the plugin is loaded (foreground or background), the badge skips the lock-screen light sleep. The host registers a sleep inhibitor for the plugin on load and releases it on unload, so the caffeinated icon shows on the lock screen. The plugin can release and take it again with `power::set_sleep_inhibit`; without `prevent_sleep` that call does nothing. Deep sleep triggered by the user is unaffected. |
 
-**Breaking change (host API 0.8):** `background` and `autoload` are now permission
-only. A plugin that relied on the capability alone to stay resident must add
-`lifecycle::set_resident(true)`. A resident background plugin can be stopped from
+`background` and `autoload` are permissions only: a plugin stays resident only after
+it calls `lifecycle::set_resident(true)`. A resident background plugin can be stopped from
 the plugin list's `[3]` context menu ("Stop background").
 
 ## Provided external features
 
 `provides: ["thermo_print", ...]` declares that this plugin implements the
 named features for other plugins. Names are `[a-z][a-z0-9_]*`, at most 32
-chars, at most 4 entries. Provider duties:
+chars, at most 4 entries. Each feature has one provider: the first enabled
+installed plugin that declares it. A second plugin declaring the same feature
+does not start. Provider duties:
 
 - Register a handler for every entry in `plugin_init` via
   `feature::register_provider(name, action_id)` - the firmware starts the
   plugin into the foreground when a job arrives, so `plugin_init` always ran.
-- Pull the job in the handler action with `feature::consume_job` and call
-  `feature::report_result` exactly once per job.
+- Pull the job in the handler action with `feature::consume_job` (only the
+  provider, and only during that action, before `feature::report_result`) and
+  call `feature::report_result` exactly once per job.
 
 Caller side needs **no** capability: `feature::use_ext_feature(name, payload,
 status_action)` hands at most 32 KiB to the provider, which then runs in the
@@ -77,7 +104,7 @@ provides the feature, the firmware shows a "no plugin for this feature" modal
 and the call returns `NotFound`.
 
 The `thermo_print` feature (provided by the `thermo_printer` plugin) accepts the
-raw raster job format documented in
+raster and text job formats documented in
 [plugins/thermo_printer](../plugins/thermo_printer/README.md).
 
 ## Hardware shortcuts
@@ -89,8 +116,18 @@ The shortcuts `grove` and `sao` unlock all pins of the corresponding port withou
 | `grove: true` | GPIO 2 (SIG0), GPIO 3 (SIG1) |
 | `sao: true`   | GPIO 15, GPIO 16, I2C1 access at address `0x50` (SAO EEPROM) |
 
-Loading two plugins that both want the same physical pin is rejected at load time - the second plugin sees a "GPIO N already held by `<other_id>`" error and is not started.
+Two plugins may declare the same physical pin. The first one that uses it holds it until it releases the pin or unloads; the other plugin's calls on that pin return `HOST_ERR_BUSY`.
+
+## Display rules
+
+- UI, canvas and display calls (`host_ui_*`, `host_view_*`, `host_sprite_*`, `host_anim_*`, `host_frames_*`, `host_display_*`, `host_fs_view*`, `host_browser_open`) work only while the plugin is the foreground plugin and the badge is unlocked. Otherwise they change nothing on screen and return `HOST_ERR_BUSY`; canvas, sprite, animation and frame sequence calls find no canvas (`HOST_ERR_NOT_FOUND`), and `host_display_*` drawing returns `HOST_ERR_NO_CAPABILITY`.
+- The one exception is the notification toast: a background plugin may call `host_ui_push_toast` or `host_ui_push_message` while the badge is unlocked. The badge then prefixes the text with the plugin's name ("Printer: Print done"), so the toast cannot pose as a system message. A background plugin shows no other UI.
+- The image and Markdown viewers need no capability. `host_ui_view_image` takes at most 512 KiB of PNG or JPEG data (more returns `HOST_ERR_INVALID_ARG`); an image above about 1 megapixel that the decoder cannot scale down shows an error in the viewer. `host_ui_view_markdown` shows the first 64 KiB of the text. `host_fs_view_image` and `host_fs_view_markdown` read the same amounts from the file.
+- Links in Markdown a plugin shows follow its capabilities. A URL link (`[text](url)`) opens in the browser only when the plugin holds `http`. An image link (`![text](file)`) opens only when the plugin holds `vfat` and the target is a bare file name of its own folder (`/vfat/data/<id>/`, for example `logo.png`). Any other link shows as plain text and cannot be selected.
+- On the locked badge no plugin shows anything.
+- Locking the badge closes the plugin UI: the foreground plugin is unloaded (or demoted, if it is a resident `background` plugin) and the plugin toast and lockscreen alert disappear. A pending `host_lockscreen_alert` is answered N.
+- `host_lockscreen_alert` also works from a background plugin, but never on the locked badge (`HOST_ERR_BUSY`). Lock-screen quick actions (`host_lockscreen_register_action`) stay in the lock-screen menu; the plugin code they run cannot show anything.
 
 ## Forbidden APIs
 
-A small set of APIs are simply not exported to plugins, regardless of capability declaration: anything that touches the lock-screen / PIN system, BLE bond management, charger control, deep sleep, and direct HID report emission. The full list lives in the [host API reference](host_api_reference.md).
+A small set of APIs are simply not exported to plugins, regardless of capability declaration: anything that touches the badge PIN, BLE bond management, charger control, deep sleep, and direct HID report emission. The list lives in the [host API reference](host_api_reference.md#not-exported).

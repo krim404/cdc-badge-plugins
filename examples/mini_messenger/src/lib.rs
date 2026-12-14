@@ -4,14 +4,16 @@
 //!        texts. The plugin need not run in the background: because its manifest
 //!        declares `message_types: ["text/plain"]`, the firmware auto-starts it
 //!        when the user accepts an incoming text/plain transfer, then delivers
-//!        the payload to the `ACT_RECEIVED` handler below.
+//!        the payload to the `ACT_RECEIVED` handler below. When the handler
+//!        cannot be registered, the inbox says that receiving is unavailable.
 
 #![no_std]
 extern crate alloc;
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use cdc_badge_plugin::{i18n, log, msg, plugin_main, ui};
+use cdc_badge_plugin::{i18n, log, msg, plugin_main, ui, PluginCell, Result};
 
 plugin_main!();
 
@@ -30,47 +32,91 @@ const MAX_TEXT: u16 = 200;
 /// Oldest messages are dropped beyond this many.
 const INBOX_MAX: usize = 16;
 
-// Foreground-only plugin running single-threaded in the WASM sandbox.
-static mut INBOX: Vec<String> = Vec::new();
+static INBOX: PluginCell<Vec<String>> = PluginCell::new(Vec::new());
+/// The text/plain handler is registered, so received texts reach the inbox.
+static RECEIVING: PluginCell<bool> = PluginCell::new(false);
 
-fn show_menu() {
+fn show_menu() -> Result<()> {
     ui::ListBuilder::new(i18n::tr_meta("name"))
         .on_select(ACT_MENU)
         .item(i18n::tr_key("menu_send"), ITEM_SEND, ui::UI_ICON_PLAY)
         .item(i18n::tr_key("menu_inbox"), ITEM_INBOX, ui::UI_ICON_NOTES)
-        .push();
+        .push()
 }
 
-fn show_inbox() {
-    let messages: &Vec<String> = unsafe { &*core::ptr::addr_of!(INBOX) };
+fn show_inbox() -> Result<()> {
+    let messages = INBOX.borrow();
     if messages.is_empty() {
-        ui::push_info(i18n::tr_key("menu_inbox"), i18n::tr_key("empty_inbox"));
-        return;
+        let text = if RECEIVING.get() {
+            i18n::tr_key("empty_inbox")
+        } else {
+            i18n::tr_key("receive_off")
+        };
+        return ui::push_info(i18n::tr_key("menu_inbox"), text);
     }
     let mut b = ui::ListBuilder::new(i18n::tr_key("menu_inbox"));
     for (i, m) in messages.iter().enumerate() {
         b = b.item(m.as_str(), i as u32, ui::UI_ICON_NOTES);
     }
-    b.push();
+    b.push()
+}
+
+fn on_action(action_id: u32, user_data: u32) -> Result<()> {
+    match action_id {
+        ACT_MENU => {
+            if user_data == ITEM_SEND {
+                ui::push_t9_input(i18n::tr_key("compose"), None, MAX_TEXT, ACT_COMPOSE)?;
+            } else {
+                show_inbox()?;
+            }
+        }
+        ACT_COMPOSE
+            // user_data == 1 on confirm, 0 on cancel (the view popped itself).
+            if user_data == 1 => {
+                if let Some(text) = ui::consume_input_text(MAX_TEXT as usize)? {
+                    // Remember the pairing for this session so a back-and-forth
+                    // chat with the same badge only confirms the code once.
+                    if let Err(e) = msg::send_text_interactive_with(&text, msg::FLAG_PERSIST) {
+                        log::warn(TAG, &format!("send failed: {:?}", e));
+                        ui::push_toast(i18n::tr_key("send_failed"), ui::UI_ICON_ERROR, 1500)?;
+                    }
+                }
+            }
+        ACT_RECEIVED => {
+            let (_mime, text) = msg::consume_text(msg::PAYLOAD_MAX)?;
+            {
+                let mut inbox = INBOX.borrow_mut();
+                if inbox.len() >= INBOX_MAX {
+                    inbox.remove(0);
+                }
+                inbox.push(text.clone());
+            }
+            ui::push_info(i18n::tr_key("received"), &text)?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 #[no_mangle]
 pub extern "C" fn plugin_init() -> i32 {
     // Register so incoming text/plain offers are not auto-declined.
-    let _ = msg::register_handler("text/plain", ACT_RECEIVED);
+    let registered = msg::register_handler("text/plain", ACT_RECEIVED);
+    RECEIVING.set(registered.is_ok());
+    log::if_err(TAG, registered);
     log::info(TAG, "init");
     0
 }
 
 #[no_mangle]
 pub extern "C" fn plugin_deinit() -> i32 {
-    let _ = msg::unregister_handler("text/plain");
+    log::if_err(TAG, msg::unregister_handler("text/plain"));
     0
 }
 
 #[no_mangle]
 pub extern "C" fn plugin_on_enter() -> i32 {
-    show_menu();
+    log::if_err(TAG, show_menu());
     0
 }
 
@@ -81,36 +127,6 @@ pub extern "C" fn plugin_on_exit() -> i32 {
 
 #[no_mangle]
 pub extern "C" fn plugin_on_action(action_id: u32, _idx: u32, user_data: u32) -> i32 {
-    match action_id {
-        ACT_MENU => {
-            if user_data == ITEM_SEND {
-                ui::push_t9_input(i18n::tr_key("compose"), None, MAX_TEXT, ACT_COMPOSE);
-            } else {
-                show_inbox();
-            }
-        }
-        ACT_COMPOSE
-            // user_data == 1 on confirm, 0 on cancel (the view popped itself).
-            if user_data == 1 => {
-                if let Some(text) = ui::consume_input_text(MAX_TEXT as usize) {
-                    // Remember the pairing for this session so a back-and-forth
-                    // chat with the same badge only confirms the code once.
-                    if msg::send_text_interactive_with(&text, msg::FLAG_PERSIST).is_err() {
-                        ui::push_toast(i18n::tr_key("menu_send"), ui::UI_ICON_ERROR, 1500);
-                    }
-                }
-            }
-        ACT_RECEIVED => {
-            if let Some((_mime, text)) = msg::consume_text(msg::PAYLOAD_MAX) {
-                let inbox = unsafe { &mut *core::ptr::addr_of_mut!(INBOX) };
-                if inbox.len() >= INBOX_MAX {
-                    inbox.remove(0);
-                }
-                inbox.push(text.clone());
-                ui::push_info(i18n::tr_key("received"), &text);
-            }
-        }
-        _ => {}
-    }
+    log::if_err(TAG, on_action(action_id, user_data));
     0
 }

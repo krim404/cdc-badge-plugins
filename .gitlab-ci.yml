@@ -5,20 +5,55 @@ stages:
 
 variables:
   BINARYEN_VERSION: version_119
-  CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
+  BINARYEN_SHA256: 716bcf9f5f36a6f466239fbb09a925eeaf54c46411ccefac979ec649e7c06d2d
+  # Crate cache outside .cargo/, which holds the tracked config.toml.
+  CARGO_HOME: "$CI_PROJECT_DIR/.cargo-home"
 
-build:
-  stage: build
-  image: rust:latest
+.rust:
+  image: rust:1.100.1
   cache:
-    key: cargo
+    key:
+      files:
+        - rust-toolchain.toml
+        - Cargo.lock
     paths:
-      - .cargo/
+      - .cargo-home/
       - target/
+
+.tests:
+  stage: build
+  rules:
+    - if: '$CI_COMMIT_TAG'
+    - if: '$CI_COMMIT_BRANCH =~ /^(main|master)$/'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+
+# Host tests of the SDK and the plugins against stubs of the host functions;
+# matrix separately, as in tools/build_all.sh.
+cargo-test:
+  extends: [.rust, .tests]
   before_script:
-    - rustup target add wasm32-unknown-unknown
+    - rustup toolchain install
+  script:
+    - cargo test --locked --workspace --exclude matrix
+    - cargo test --locked -p matrix
+    - cargo test --locked -p congress --features preview
+
+tools-test:
+  extends: .tests
+  image: python:3.15
+  script:
+    - pip install pytest==9.2.0
+    - python -m pytest -q tools/tests
+
+.build:
+  extends: .rust
+  stage: build
+  before_script:
+    - rustup toolchain install
     - apt-get update && apt-get install -y --no-install-recommends python3 curl ca-certificates
-    - curl -L "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" | tar xz
+    - curl -fsSL -o binaryen.tar.gz "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz"
+    - echo "${BINARYEN_SHA256}  binaryen.tar.gz" | sha256sum -c
+    - tar xzf binaryen.tar.gz
     - cp "binaryen-${BINARYEN_VERSION}/bin/wasm-opt" /usr/local/bin/
   script:
     - ./tools/build_all.sh
@@ -31,19 +66,33 @@ build:
           exit 1
         fi
       done
+    - (cd dist && sha256sum -- * > SHA256SUMS)
   artifacts:
     name: "cdc-badge-plugins-$CI_COMMIT_REF_SLUG"
     paths:
       - dist/
+
+# Tag builds: the release links point at these artifacts.
+build:
+  extends: .build
+  artifacts:
+    expire_in: never
+  rules:
+    - if: '$CI_COMMIT_TAG'
+
+build-branch:
+  extends: .build
+  artifacts:
     expire_in: 90 days
   rules:
     - if: '$CI_COMMIT_TAG'
+      when: never
     - if: '$CI_COMMIT_BRANCH =~ /^(main|master)$/'
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
 
 release:
   stage: release
-  image: curlimages/curl:latest
+  image: curlimages/curl:8.24.0
   needs:
     - job: build
       artifacts: true
@@ -56,7 +105,7 @@ release:
       art="${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/dist"
       auth="JOB-TOKEN: ${CI_JOB_TOKEN}"
       links=""
-      for f in dist/*.wasm dist/*.meta.json dist/*.lang.json; do
+      for f in dist/*.wasm dist/*.meta.json dist/*.lang.json dist/SHA256SUMS; do
         [ -e "$f" ] || continue
         n=$(basename "$f")
         links="${links}{\"name\":\"$n\",\"url\":\"${art}/$n?job=build\",\"link_type\":\"package\"},"
@@ -84,6 +133,7 @@ pages:
   rules:
     - if: '$CI_COMMIT_TAG =~ /^v/'
   script:
+    - (cd dist && sha256sum -c SHA256SUMS)
     - mkdir -p public/dist
     - cp -r webflasher/* public/
     - cp dist/*.wasm dist/*.meta.json public/dist/

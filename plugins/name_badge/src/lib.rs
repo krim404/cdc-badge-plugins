@@ -6,9 +6,8 @@
 //! animation framework (element tweens, sprite playback, marquee) with
 //! hand-rolled per-tick effects (Bayer dissolves, glitch bursts, orbits).
 //!
-//! Pure helper modules (`rng`, `dither`, `textmath`, `gfx`) compile on the
-//! host for `cargo test -p name_badge`; everything touching the SDK is
-//! wasm32-gated.
+//! The whole crate also builds on the host for `cargo test -p name_badge`,
+//! which tests the pure helper modules (`rng`, `dither`, `textmath`, `gfx`).
 
 #![cfg_attr(target_arch = "wasm32", no_std)]
 
@@ -19,13 +18,7 @@ pub mod gfx;
 pub mod rng;
 pub mod textmath;
 
-#[cfg(target_arch = "wasm32")]
-mod cell;
-#[cfg(target_arch = "wasm32")]
 mod engine;
-#[cfg(target_arch = "wasm32")]
 mod fx;
-#[cfg(target_arch = "wasm32")]
 mod namefit;
-#[cfg(target_arch = "wasm32")]
 mod plugin;

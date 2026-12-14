@@ -22,7 +22,7 @@ extern crate alloc;
 //   - `log` for the serial log,
 //   - `plugin_main` macro for the WASM entry-point boilerplate,
 //   - `ui` for the list view and other UI primitives.
-use cdc_badge_plugin::{gpio, log, plugin_main, ui};
+use cdc_badge_plugin::{gpio, log, plugin_main, ui, PluginCell, Result};
 
 // Required FFI plumbing.
 plugin_main!();
@@ -45,21 +45,9 @@ const ACTION_TOGGLE: u32 = 1;
 
 // We need to remember "is the LED currently on?" between calls. The
 // lifecycle hooks are separate `extern "C"` functions, so locals do not
-// persist; we need a `static` for that.
-//
-// `static mut` is the bluntest way to do this and only safe because
-// WAMR runs every plugin on a single thread - the lifecycle hooks are
-// never invoked concurrently with each other. Read/write therefore
-// happens inside an `unsafe { ... }` block to acknowledge the contract.
-// For anything more complex than a single bool, prefer the `RefCell`
-// pattern used in the `news_feed` example.
-static mut STATE: bool = false;
-
-// Tiny helper that hides the `unsafe` block behind a safe-looking
-// function so the rest of the file can stay readable.
-fn state() -> bool {
-    unsafe { STATE }
-}
+// persist; we need a `static` for that. `PluginCell` from the SDK makes a
+// `static` mutable: `get` reads a copy, `set` replaces the value.
+static STATE: PluginCell<bool> = PluginCell::new(false);
 
 /// \brief Lifecycle hook fired once when the plugin is loaded.
 ///
@@ -79,12 +67,10 @@ pub extern "C" fn plugin_init() -> i32 {
         return -1;
     }
 
-    // Drive the pin low so the LED starts in a known "off" state. We
-    // discard the `Result` with `let _ =` because a write right after
-    // a successful `set_direction` is reliable; logging every possible
-    // failure would just add noise. Watch out: in production code you
-    // usually *do* want to handle write errors.
-    let _ = gpio::write(PIN, false);
+    // Drive the pin low so the LED starts in a known "off" state. Like
+    // every host call it returns a `Result`; `log::if_err` writes a failure
+    // to the serial log, since an entry point has no caller to hand it to.
+    log::if_err(TAG, gpio::write(PIN, false));
     0
 }
 
@@ -98,18 +84,18 @@ pub extern "C" fn plugin_init() -> i32 {
 // it is gone, and the next plugin asking for the same pin would fail.
 #[no_mangle]
 pub extern "C" fn plugin_deinit() -> i32 {
-    gpio::release(PIN);
+    log::if_err(TAG, gpio::release(PIN));
     0
 }
 
 // Build (or rebuild) the single-item list view that displays the
 // current state. We call this both on enter and after every toggle so
-// the screen text reflects reality.
-fn render_menu() {
+// the screen text reflects reality. A failed push returns the host's error.
+fn render_menu() -> Result<()> {
     // Pick the label based on the current state. The strings live in
     // `meta.json` under `i18n.strings.led_on` / `led_off`, so changing
     // language or wording does not require a recompile.
-    let label = if state() {
+    let label = if STATE.get() {
         cdc_badge_plugin::i18n::tr_key("led_on")
     } else {
         cdc_badge_plugin::i18n::tr_key("led_off")
@@ -129,7 +115,14 @@ fn render_menu() {
         // `replace()` swaps the topmost UI view in place. We use it
         // instead of `push()` so repeated toggles do not stack up
         // separate views the user would have to back out of.
-        .replace();
+        .replace()
+}
+
+// Drive the pin to `level`, then refresh the list label so the screen
+// mirrors the new state. `?` returns the first failure to the caller.
+fn show_level(level: bool) -> Result<()> {
+    gpio::write(PIN, level)?;
+    render_menu()
 }
 
 /// \brief Lifecycle hook fired every time the user opens the plugin.
@@ -137,7 +130,7 @@ fn render_menu() {
 // First entry: just render the menu so the user sees the current state.
 #[no_mangle]
 pub extern "C" fn plugin_on_enter() -> i32 {
-    render_menu();
+    log::if_err(TAG, render_menu());
     0
 }
 
@@ -150,12 +143,8 @@ pub extern "C" fn plugin_on_enter() -> i32 {
 // nothing is left glowing if the user forgot to toggle it off.
 #[no_mangle]
 pub extern "C" fn plugin_on_exit() -> i32 {
-    // Same `static mut` caveat as above: only safe because WAMR is
-    // single-threaded per plugin.
-    unsafe {
-        STATE = false;
-    }
-    let _ = gpio::write(PIN, false);
+    STATE.set(false);
+    log::if_err(TAG, gpio::write(PIN, false));
     0
 }
 
@@ -176,17 +165,10 @@ pub extern "C" fn plugin_on_action(action_id: u32, _idx: u32, _user_data: u32) -
     // here. As soon as you add a second action ID, switch to `match`.
     if action_id == ACTION_TOGGLE {
         // Flip the stored state and capture the new value so we can
-        // both write it to GPIO and trust it inside this function
-        // without taking a second unsafe read.
-        let next = unsafe {
-            STATE = !STATE;
-            STATE
-        };
-        // Drive the pin to the new level. We ignore the error for the
-        // same reason as in `plugin_init`.
-        let _ = gpio::write(PIN, next);
-        // Refresh the list label so the screen mirrors the new state.
-        render_menu();
+        // write it to GPIO.
+        let next = !STATE.get();
+        STATE.set(next);
+        log::if_err(TAG, show_level(next));
     }
     0
 }

@@ -175,7 +175,7 @@ fn format_sci(x: f64) -> String {
     let neg = x < 0.0;
     let a = libm::fabs(x);
     let mut exp = libm::floor(libm::log10(a)) as i32;
-    let mut mant = a / libm::pow(10.0, exp as f64);
+    let mut mant = libm::pow(10.0, libm::log10(a) - exp as f64);
     if mant >= 10.0 {
         mant /= 10.0;
         exp += 1;
@@ -201,7 +201,11 @@ pub struct Calc {
     acc: f64,
     pending: Option<Op>,
     last_binary: Option<(Op, f64)>,
+    /// The next digit starts a new entry.
     new_entry: bool,
+    /// The entry holds an operand for the pending operator: typed, recalled or
+    /// computed since the last operator key.
+    has_operand: bool,
     error: Option<CalcError>,
     pub angle: AngleMode,
     memory: f64,
@@ -217,6 +221,7 @@ impl Calc {
             pending: None,
             last_binary: None,
             new_entry: true,
+            has_operand: false,
             error: None,
             angle: AngleMode::Deg,
             memory: 0.0,
@@ -246,9 +251,23 @@ impl Calc {
         self.entry.parse::<f64>().unwrap_or(0.0)
     }
 
+    /// \brief The entry as a finite number; otherwise sets the overflow error.
+    fn operand(&mut self) -> Option<f64> {
+        match finite(self.value()) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.error = Some(e);
+                None
+            }
+        }
+    }
+
+    /// \brief Show `v` as a complete operand; the next digit starts a new
+    ///        entry.
     fn set_result(&mut self, v: f64) {
         self.entry = format_num(v);
         self.new_entry = true;
+        self.has_operand = true;
     }
 
     fn push_history(&mut self, line: String) {
@@ -277,6 +296,7 @@ impl Calc {
         if self.error.is_some() {
             return;
         }
+        self.has_operand = true;
         if self.new_entry {
             self.entry.clear();
             self.new_entry = false;
@@ -303,6 +323,7 @@ impl Calc {
         if self.error.is_some() {
             return;
         }
+        self.has_operand = true;
         if self.new_entry {
             self.entry = "0.".to_string();
             self.new_entry = false;
@@ -321,6 +342,7 @@ impl Calc {
             self.clear_all();
             return;
         }
+        self.has_operand = true;
         if self.new_entry {
             self.entry = "0".to_string();
             self.new_entry = false;
@@ -346,6 +368,7 @@ impl Calc {
     pub fn clear_entry(&mut self) {
         self.entry = "0".to_string();
         self.new_entry = false;
+        self.has_operand = true;
         self.error = None;
     }
 
@@ -355,6 +378,7 @@ impl Calc {
         self.pending = None;
         self.last_binary = None;
         self.new_entry = true;
+        self.has_operand = false;
         self.error = None;
     }
 
@@ -362,8 +386,10 @@ impl Calc {
         if self.error.is_some() {
             return;
         }
-        let cur = self.value();
-        if let Some(p) = self.pending.filter(|_| !self.new_entry) {
+        let Some(cur) = self.operand() else {
+            return;
+        };
+        if let Some(p) = self.pending.filter(|_| self.has_operand) {
             match p.apply(self.acc, cur) {
                 Ok(v) => self.acc = v,
                 Err(e) => {
@@ -377,6 +403,7 @@ impl Calc {
         self.entry = format_num(self.acc);
         self.pending = Some(op);
         self.new_entry = true;
+        self.has_operand = false;
     }
 
     pub fn equals(&mut self) {
@@ -385,7 +412,9 @@ impl Calc {
         }
         if let Some(op) = self.pending {
             let lhs = self.acc;
-            let rhs = self.value();
+            let Some(rhs) = self.operand() else {
+                return;
+            };
             match op.apply(lhs, rhs) {
                 Ok(v) => {
                     self.push_history(format!(
@@ -403,7 +432,9 @@ impl Calc {
                 Err(e) => self.error = Some(e),
             }
         } else if let Some((op, rhs)) = self.last_binary {
-            let lhs = self.value();
+            let Some(lhs) = self.operand() else {
+                return;
+            };
             match op.apply(lhs, rhs) {
                 Ok(v) => {
                     self.push_history(format!(
@@ -418,8 +449,8 @@ impl Calc {
                 }
                 Err(e) => self.error = Some(e),
             }
-        } else {
-            self.set_result(self.value());
+        } else if let Some(v) = self.operand() {
+            self.set_result(v);
         }
     }
 
@@ -427,7 +458,9 @@ impl Calc {
         if self.error.is_some() {
             return;
         }
-        let x = self.value();
+        let Some(x) = self.operand() else {
+            return;
+        };
         let res: Result<f64, CalcError> = match u {
             Unary::Sin => finite(libm::sin(self.to_rad(x))),
             Unary::Cos => finite(libm::cos(self.to_rad(x))),
@@ -503,28 +536,40 @@ impl Calc {
             Constant::Pi => PI,
             Constant::E => E,
         };
-        self.entry = format_num(v);
-        self.new_entry = false;
+        self.set_result(v);
+    }
+
+    /// \brief Set the memory to `f(entry)`; a non-finite entry or result sets
+    ///        the overflow error and keeps the memory.
+    fn mem_update(&mut self, f: impl FnOnce(f64) -> f64) {
+        let Some(v) = self.operand() else {
+            return;
+        };
+        match finite(f(v)) {
+            Ok(m) => {
+                self.memory = m;
+                self.mem_set = true;
+            }
+            Err(e) => self.error = Some(e),
+        }
     }
 
     pub fn mem_store(&mut self) {
-        self.memory = self.value();
-        self.mem_set = true;
+        self.mem_update(|v| v);
     }
 
     pub fn mem_recall(&mut self) {
-        self.entry = format_num(self.memory);
-        self.new_entry = false;
+        self.set_result(self.memory);
     }
 
     pub fn mem_add(&mut self) {
-        self.memory += self.value();
-        self.mem_set = true;
+        let m = self.memory;
+        self.mem_update(|v| m + v);
     }
 
     pub fn mem_sub(&mut self) {
-        self.memory -= self.value();
-        self.mem_set = true;
+        let m = self.memory;
+        self.mem_update(|v| m - v);
     }
 
     pub fn mem_clear(&mut self) {
@@ -556,16 +601,6 @@ mod tests {
     }
 
     #[test]
-    fn simple_add() {
-        let mut c = Calc::new();
-        c.input_digit(2);
-        c.apply_op(Op::Add);
-        c.input_digit(3);
-        c.equals();
-        assert_eq!(c.display(), "5");
-    }
-
-    #[test]
     fn chained_left_to_right() {
         let mut c = Calc::new();
         c.input_digit(2);
@@ -588,16 +623,13 @@ mod tests {
     }
 
     #[test]
-    fn sqrt_negative_is_domain_error() {
+    fn domain_errors() {
         let mut c = Calc::new();
         c.input_digit(1);
         c.negate();
         c.apply_unary(Unary::Sqrt);
         assert_eq!(c.error(), Some(CalcError::Domain));
-    }
 
-    #[test]
-    fn ln_zero_is_domain_error() {
         let mut c = Calc::new();
         c.apply_unary(Unary::Ln);
         assert_eq!(c.error(), Some(CalcError::Domain));
@@ -652,6 +684,7 @@ mod tests {
         c.apply_op(Op::Add);
         c.input_digit(3);
         c.equals();
+        assert_eq!(c.display(), "5");
         assert_eq!(c.history.len(), 1);
         assert_eq!(c.history[0], "2 + 3 = 5");
     }
@@ -662,5 +695,111 @@ mod tests {
         c.input_digit(5);
         c.apply_unary(Unary::Fact);
         assert_eq!(c.display(), "120");
+    }
+
+    #[test]
+    fn digit_after_recall_or_constant_starts_a_new_entry() {
+        let mut c = Calc::new();
+        c.input_digit(7);
+        c.mem_store();
+        c.mem_recall();
+        c.input_digit(3);
+        assert_eq!(c.display(), "3");
+        c.input_constant(Constant::Pi);
+        c.input_digit(5);
+        assert_eq!(c.display(), "5");
+    }
+
+    #[test]
+    fn recalled_or_computed_operand_completes_the_pending_operator() {
+        let mut c = Calc::new();
+        c.input_digit(7);
+        c.mem_store();
+        c.clear_all();
+        c.input_digit(5);
+        c.apply_op(Op::Add);
+        c.mem_recall();
+        c.apply_op(Op::Mul);
+        c.input_digit(2);
+        c.equals();
+        assert_eq!(c.display(), "24");
+
+        c.clear_all();
+        c.input_digit(5);
+        c.apply_op(Op::Add);
+        c.input_digit(9);
+        c.apply_unary(Unary::Sqrt);
+        c.apply_op(Op::Mul);
+        c.input_digit(2);
+        c.equals();
+        assert_eq!(c.display(), "16");
+    }
+
+    #[test]
+    fn smallest_subnormal_is_shown_as_a_finite_number() {
+        assert_eq!(format_num(f64::from_bits(1)), "4.940656e-324");
+    }
+
+    /// Random key sequences never show a value that is not a finite number.
+    #[test]
+    fn display_stays_finite() {
+        const OPS: [Op; 7] = [
+            Op::Add,
+            Op::Sub,
+            Op::Mul,
+            Op::Div,
+            Op::Pow,
+            Op::Mod,
+            Op::Percent,
+        ];
+        const UNARY: [Unary; 15] = [
+            Unary::Sin,
+            Unary::Cos,
+            Unary::Tan,
+            Unary::Asin,
+            Unary::Acos,
+            Unary::Atan,
+            Unary::Ln,
+            Unary::Log10,
+            Unary::Exp,
+            Unary::Exp10,
+            Unary::Sqr,
+            Unary::Sqrt,
+            Unary::Cbrt,
+            Unary::Recip,
+            Unary::Fact,
+        ];
+        let mut rng = 0x5eed_0007_0000_0001u64;
+        let mut next = |n: u64| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng % n
+        };
+        for _ in 0..2000 {
+            let mut c = Calc::new();
+            for _ in 0..200 {
+                match next(20) {
+                    0..=7 => c.input_digit(next(10) as u8),
+                    8 => c.input_dot(),
+                    9 => c.negate(),
+                    10 | 11 => c.apply_op(OPS[next(7) as usize]),
+                    12 | 13 => c.equals(),
+                    14 | 15 => c.apply_unary(UNARY[next(15) as usize]),
+                    16 => c.input_constant(Constant::Pi),
+                    17 => c.mem_store(),
+                    18 => c.mem_recall(),
+                    _ => c.mem_add(),
+                }
+                if c.error().is_some() {
+                    c.backspace();
+                }
+                let d = c.display();
+                assert!(
+                    d == "-" || d.parse::<f64>().is_ok_and(f64::is_finite),
+                    "display {d:?}"
+                );
+            }
+        }
     }
 }

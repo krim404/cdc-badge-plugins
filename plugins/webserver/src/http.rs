@@ -9,6 +9,8 @@ use alloc::string::String;
 pub enum Request {
     /// A well-formed GET with its decoded path.
     Get(String),
+    /// A well-formed HEAD with its decoded path.
+    Head(String),
     /// Well-formed line, but a method this server does not implement (405).
     OtherMethod,
     /// Not parseable as an HTTP request line (400).
@@ -18,8 +20,9 @@ pub enum Request {
 /// Parse an HTTP request's first line.
 ///
 /// `GET /foo/bar.html?x=1 HTTP/1.1` becomes `Request::Get("/foo/bar.html")`.
-/// The query string is dropped and `%NN` escapes are decoded; a decode to
-/// invalid UTF-8 counts as `Bad`.
+/// The method is case-sensitive (RFC 9110 section 9.1): only `GET` and `HEAD`
+/// are served. The query string is dropped and `%NN` escapes are decoded; a
+/// decode to invalid UTF-8 counts as `Bad`.
 pub fn parse_request(request: &str) -> Request {
     let Some(line) = request.split(['\r', '\n']).next() else {
         return Request::Bad;
@@ -31,7 +34,7 @@ pub fn parse_request(request: &str) -> Request {
     let Some(target) = parts.next() else {
         return Request::Bad;
     };
-    if !method.eq_ignore_ascii_case("GET") {
+    if method != "GET" && method != "HEAD" {
         // Anything else that still looks like "<METHOD> <target> ..." is a
         // valid request for something this server does not do: 405, not 404.
         let known = method.chars().all(|c| c.is_ascii_alphabetic()) && !method.is_empty();
@@ -46,6 +49,7 @@ pub fn parse_request(request: &str) -> Request {
         return Request::Bad;
     }
     match percent_decode(path) {
+        Some(p) if method == "HEAD" => Request::Head(p),
         Some(p) => Request::Get(p),
         None => Request::Bad,
     }
@@ -166,11 +170,19 @@ mod tests {
             Request::OtherMethod
         ));
         assert!(matches!(
-            parse_request("HEAD / HTTP/1.1"),
+            parse_request("get / HTTP/1.1"),
             Request::OtherMethod
         ));
         assert!(matches!(parse_request("garbage"), Request::Bad));
         assert!(matches!(parse_request(""), Request::Bad));
+    }
+
+    #[test]
+    fn head_is_served() {
+        assert!(matches!(
+            parse_request("HEAD /a.html HTTP/1.1"),
+            Request::Head(p) if p == "/a.html"
+        ));
     }
 
     #[test]

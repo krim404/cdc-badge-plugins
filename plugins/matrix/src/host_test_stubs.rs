@@ -14,6 +14,16 @@ use std::os::raw::{c_char, c_int};
 /// Error code the SDK maps onto a generic failure.
 const ERR_GENERIC: c_int = -1;
 
+/// \brief The `len` bytes at `p`; empty for a null pointer, which the SDK
+///        passes for an empty input.
+pub(crate) unsafe fn bytes<'a>(p: *const u8, len: usize) -> &'a [u8] {
+    if p.is_null() || len == 0 {
+        &[]
+    } else {
+        core::slice::from_raw_parts(p, len)
+    }
+}
+
 /// \brief Copy `src` into the caller's buffer and NUL-terminate it.
 /// \return 0 on success, ERR_GENERIC when it does not fit. Encoders report
 ///         HOST_OK rather than a length; only decoders return a byte count.
@@ -33,7 +43,7 @@ extern "C" fn host_base64_encode(
     out: *mut c_char,
     out_size: usize,
 ) -> c_int {
-    let data = unsafe { core::slice::from_raw_parts(input, in_len) };
+    let data = unsafe { bytes(input, in_len) };
     let encoded = base64::engine::general_purpose::STANDARD.encode(data);
     unsafe { write_cstr(encoded.as_bytes(), out, out_size) }
 }
@@ -45,7 +55,7 @@ extern "C" fn host_base64_decode(
     out: *mut u8,
     out_size: usize,
 ) -> c_int {
-    let text = unsafe { core::slice::from_raw_parts(input as *const u8, in_len) };
+    let text = unsafe { bytes(input as *const u8, in_len) };
     let decoded = match base64::engine::general_purpose::STANDARD.decode(text) {
         Ok(d) => d,
         Err(_) => return ERR_GENERIC,
@@ -53,7 +63,7 @@ extern "C" fn host_base64_decode(
     if decoded.len() > out_size {
         return ERR_GENERIC;
     }
-    unsafe { core::ptr::copy_nonoverlapping(decoded.as_ptr(), out, decoded.len()) };
+    unsafe { core::slice::from_raw_parts_mut(out, decoded.len()) }.copy_from_slice(&decoded);
     decoded.len() as c_int
 }
 
@@ -65,8 +75,8 @@ extern "C" fn host_hmac_sha256(
     dlen: usize,
     out: *mut u8,
 ) -> c_int {
-    let key = unsafe { core::slice::from_raw_parts(key, klen) };
-    let data = unsafe { core::slice::from_raw_parts(data, dlen) };
+    let key = unsafe { bytes(key, klen) };
+    let data = unsafe { bytes(data, dlen) };
     let mut mac = match Hmac::<Sha256>::new_from_slice(key) {
         Ok(m) => m,
         Err(_) => return ERR_GENERIC,

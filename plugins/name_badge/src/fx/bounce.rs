@@ -3,11 +3,11 @@
 //!        puff sprite on landing and settles into an elastic wobble; two
 //!        ornament stars bounce in after it.
 
-use crate::cell::PluginCell;
 use crate::engine::fx_action;
 use crate::gfx;
 use crate::namefit::{self, FxContext};
-use cdc_badge_plugin::{anim, canvas, sprite};
+use cdc_badge_plugin::PluginCell;
+use cdc_badge_plugin::{anim, canvas, sprite, Result};
 
 const ELEM_STAR_L: u32 = 10;
 const ELEM_STAR_R: u32 = 11;
@@ -21,17 +21,16 @@ const STAR_GAP: i16 = 14;
 /// Puff sprite handle captured at creation (0 = none; canvas-owned).
 static PUFF: PluginCell<u32> = PluginCell::new(0);
 
-pub fn enter(ctx: &FxContext, _now_ms: u64) {
+pub fn enter(ctx: &FxContext, _now_ms: u64) -> Result<()> {
     PUFF.set(0);
-    namefit::record_name_elem(ctx, ctx.name_y());
+    namefit::record_name_elem(ctx, ctx.name_y())?;
     anim::Anim::element(namefit::ELEM_NAME)
         .from(0, -ctx.h)
         .to(0, 0)
         .duration_ms(1200)
         .ease(anim::Ease::Bounce)
         .on_done(ACT_LANDED)
-        .start()
-        .ok();
+        .start()?;
 
     // Dust puff below the name, hidden until landing.
     if let Ok(p) = sprite::Sprite::from_sheet(
@@ -41,15 +40,14 @@ pub fn enter(ctx: &FxContext, _now_ms: u64) {
         &gfx::puff_sheet(),
     ) {
         PUFF.set(p.handle());
-        canvas::elem_begin(ELEM_PUFF).ok();
+        canvas::elem_begin(ELEM_PUFF)?;
         canvas::draw_sprite(
             (ctx.w - gfx::PUFF_W as i16) / 2,
             ctx.name_y() + ctx.name_h as i16,
             p.handle(),
-        )
-        .ok();
-        canvas::elem_end();
-        canvas::elem_show(ELEM_PUFF, false).ok();
+        )?;
+        canvas::elem_end()?;
+        canvas::elem_show(ELEM_PUFF, false)?;
     }
 
     // Two stars flanking the name drop in late, also bouncing.
@@ -63,10 +61,10 @@ pub fn enter(ctx: &FxContext, _now_ms: u64) {
         ),
     ];
     for &(elem, x, delay) in &positions {
-        canvas::elem_begin(elem).ok();
-        canvas::draw_bitmap(x, star_y, 8, 8, &gfx::DIAMOND8);
-        canvas::elem_end();
-        canvas::elem_show(elem, false).ok();
+        canvas::elem_begin(elem)?;
+        canvas::draw_bitmap(x, star_y, 8, 8, &gfx::DIAMOND8)?;
+        canvas::elem_end()?;
+        canvas::elem_show(elem, false)?;
         anim::Anim::element(elem)
             .from(0, -ctx.h)
             .to(0, 0)
@@ -74,23 +72,28 @@ pub fn enter(ctx: &FxContext, _now_ms: u64) {
             .delay_ms(delay)
             .ease(anim::Ease::Bounce)
             .show_on_start()
-            .start()
-            .ok();
+            .start()?;
     }
+    Ok(())
 }
 
-pub fn tick(_ctx: &FxContext, _now_ms: u64) {}
+pub fn tick(_ctx: &FxContext, _now_ms: u64) -> Result<()> {
+    Ok(())
+}
 
-pub fn on_action(_ctx: &FxContext, action_id: u32) {
+pub fn on_action(_ctx: &FxContext, action_id: u32) -> Result<()> {
     match action_id {
         ACT_LANDED => {
             // Kick up the dust, then float on a springy elastic hover loop.
             let puff = PUFF.get();
             if puff != 0 {
-                canvas::elem_show(ELEM_PUFF, true).ok();
-                sprite::Sprite::from_handle(puff)
-                    .play(sprite::Mode::Once, 180, 1, ACT_PUFF_DONE)
-                    .ok();
+                canvas::elem_show(ELEM_PUFF, true)?;
+                sprite::Sprite::from_handle(puff).play(
+                    sprite::Mode::Once,
+                    180,
+                    1,
+                    ACT_PUFF_DONE,
+                )?;
             }
             anim::Anim::element(namefit::ELEM_NAME)
                 .to(0, -6)
@@ -98,13 +101,13 @@ pub fn on_action(_ctx: &FxContext, action_id: u32) {
                 .ease(anim::Ease::Elastic)
                 .yoyo()
                 .repeat(anim::REPEAT_FOREVER)
-                .start()
-                .ok();
+                .start()?;
         }
         ACT_PUFF_DONE => {
-            canvas::elem_show(ELEM_PUFF, false).ok();
-            canvas::commit(false);
+            canvas::elem_show(ELEM_PUFF, false)?;
+            canvas::commit(false)?;
         }
         _ => {}
     }
+    Ok(())
 }

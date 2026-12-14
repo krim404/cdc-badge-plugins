@@ -32,7 +32,7 @@ pub extern "C" fn plugin_deinit() -> i32 {
 /// \return `0` on success.
 #[no_mangle]
 pub extern "C" fn plugin_on_enter() -> i32 {
-    ui::push_toast("Hello!", ui::UI_ICON_SUCCESS, 1500);
+    log::if_err(TAG, ui::push_toast("Hello!", ui::UI_ICON_SUCCESS, 1500));
     0
 }
 

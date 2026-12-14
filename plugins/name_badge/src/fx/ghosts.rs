@@ -3,12 +3,12 @@
 //!        endless lanes, one behind and one in front of the name (z-order);
 //!        completion actions respawn them on fresh PRNG lanes.
 
-use crate::cell::{PluginCell, PluginRef};
 use crate::engine::fx_action;
 use crate::gfx;
 use crate::namefit::{self, FxContext};
 use crate::rng::XorShift32;
-use cdc_badge_plugin::{anim, canvas, random, sprite};
+use cdc_badge_plugin::PluginCell;
+use cdc_badge_plugin::{anim, canvas, random, sprite, Result};
 
 const ELEM_GHOST_BACK: u32 = 10;
 const ELEM_GHOST_FRONT: u32 = 11;
@@ -19,27 +19,26 @@ const ACT_FRONT_DONE: u32 = fx_action(5, 1);
 const CROSS_BACK_MS: u16 = 9000;
 const CROSS_FRONT_MS: u16 = 7000;
 
-static RNG: PluginRef<XorShift32> = PluginRef::new(XorShift32::new(1));
+static RNG: PluginCell<XorShift32> = PluginCell::new(XorShift32::new(1));
 static BACK_SPRITE: PluginCell<u32> = PluginCell::new(0);
 static FRONT_SPRITE: PluginCell<u32> = PluginCell::new(0);
 static BACK_RIGHTWARD: PluginCell<bool> = PluginCell::new(true);
 static FRONT_RIGHTWARD: PluginCell<bool> = PluginCell::new(false);
 
-pub fn enter(ctx: &FxContext, now_ms: u64) {
+pub fn enter(ctx: &FxContext, now_ms: u64) -> Result<()> {
     *RNG.borrow_mut() = XorShift32::new(random::u32().unwrap_or(now_ms as u32));
     BACK_RIGHTWARD.set(true);
     FRONT_RIGHTWARD.set(false);
 
-    namefit::record_name_elem(ctx, ctx.name_y());
-    canvas::elem_set_z(namefit::ELEM_NAME, 3).ok();
+    namefit::record_name_elem(ctx, ctx.name_y())?;
+    canvas::elem_set_z(namefit::ELEM_NAME, 3)?;
     anim::Anim::element(namefit::ELEM_NAME)
         .to(0, 2)
         .duration_ms(1800)
         .ease(anim::Ease::QuadInOut)
         .yoyo()
         .repeat(anim::REPEAT_FOREVER)
-        .start()
-        .ok();
+        .start()?;
 
     let sheet = gfx::ghost_sheet();
     let mask = gfx::ghost_mask();
@@ -52,15 +51,14 @@ pub fn enter(ctx: &FxContext, now_ms: u64) {
         else {
             continue;
         };
-        s.set_mask(&mask).ok();
-        s.play(sprite::Mode::Loop, 300, sprite::REPEAT_FOREVER, 0)
-            .ok();
+        s.set_mask(&mask)?;
+        s.play(sprite::Mode::Loop, 300, sprite::REPEAT_FOREVER, 0)?;
         cell.set(s.handle());
         // Recorded just off the left edge; tweens carry it across.
-        canvas::elem_begin(elem).ok();
-        canvas::draw_sprite(-(gfx::GHOST_W as i16), 0, s.handle()).ok();
-        canvas::elem_end();
-        canvas::elem_set_z(elem, z).ok();
+        canvas::elem_begin(elem)?;
+        canvas::draw_sprite(-(gfx::GHOST_W as i16), 0, s.handle())?;
+        canvas::elem_end()?;
+        canvas::elem_set_z(elem, z)?;
     }
 
     launch(
@@ -71,7 +69,7 @@ pub fn enter(ctx: &FxContext, now_ms: u64) {
         CROSS_BACK_MS,
         ACT_BACK_DONE,
         0,
-    );
+    )?;
     launch(
         ctx,
         ELEM_GHOST_FRONT,
@@ -80,7 +78,8 @@ pub fn enter(ctx: &FxContext, now_ms: u64) {
         CROSS_FRONT_MS,
         ACT_FRONT_DONE,
         2000,
-    );
+    )?;
+    Ok(())
 }
 
 /// Send a ghost across the panel on a fresh vertical lane.
@@ -92,7 +91,7 @@ fn launch(
     cross_ms: u16,
     done: u32,
     delay: u16,
-) {
+) -> Result<()> {
     let lane = RNG
         .borrow_mut()
         .range_i16(2, ctx.h - gfx::GHOST_H as i16 - 2);
@@ -102,7 +101,7 @@ fn launch(
     let handle = sprite_cell.get();
     if handle != 0 {
         let flags = if rightward { 0 } else { sprite::FLAG_FLIP_H };
-        sprite::Sprite::from_handle(handle).set_flags(flags).ok();
+        sprite::Sprite::from_handle(handle).set_flags(flags)?;
     }
     anim::Anim::element(elem)
         .from(from_x, lane)
@@ -111,13 +110,15 @@ fn launch(
         .delay_ms(delay)
         .ease(anim::Ease::Linear)
         .on_done(done)
-        .start()
-        .ok();
+        .start()?;
+    Ok(())
 }
 
-pub fn tick(_ctx: &FxContext, _now_ms: u64) {}
+pub fn tick(_ctx: &FxContext, _now_ms: u64) -> Result<()> {
+    Ok(())
+}
 
-pub fn on_action(ctx: &FxContext, action_id: u32) {
+pub fn on_action(ctx: &FxContext, action_id: u32) -> Result<()> {
     match action_id {
         ACT_BACK_DONE => {
             let dir = !BACK_RIGHTWARD.get();
@@ -130,7 +131,7 @@ pub fn on_action(ctx: &FxContext, action_id: u32) {
                 CROSS_BACK_MS,
                 ACT_BACK_DONE,
                 400,
-            );
+            )?;
         }
         ACT_FRONT_DONE => {
             let dir = !FRONT_RIGHTWARD.get();
@@ -143,8 +144,9 @@ pub fn on_action(ctx: &FxContext, action_id: u32) {
                 CROSS_FRONT_MS,
                 ACT_FRONT_DONE,
                 800,
-            );
+            )?;
         }
         _ => {}
     }
+    Ok(())
 }

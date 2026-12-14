@@ -1,8 +1,9 @@
 //! \file
 //! \brief GPIO-to-MQTT example plugin.
 //!
-//! Monitors the Grove and SAO GPIO lines as inputs and publishes a snapshot
-//! plus state changes to an MQTT broker over the generic TCP socket host API.
+//! Monitors the Grove, SAO and header GPIO lines as inputs and publishes a
+//! snapshot plus state changes to an MQTT broker over the generic TCP socket
+//! host API (plain TCP, no TLS).
 
 #![no_std]
 
@@ -11,29 +12,38 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::cell::RefCell;
 
-use cdc_badge_plugin::{canvas, gpio, i18n, log, nvs, plugin_main, rmem, socket, time, ui, wifi};
+use cdc_badge_plugin::{
+    canvas, gpio, i18n, log, nvs, plugin_main, rmem, socket, time, ui, wifi, Error, PluginCell,
+};
 
 plugin_main!();
 
 const TAG: &str = "gpio_mqtt";
 
 const DEFAULT_TOPIC: &str = "cdc-badge/gpio";
-const CLIENT_ID: &str = "cdc-badge-gpio";
+/// Client id prefix; the station MAC in hex follows (20 characters in all).
+const CLIENT_ID_PREFIX: &str = "cdcbadge";
 const KEEPALIVE_SECS: u16 = 60;
-const SOCKET_TIMEOUT_MS: u32 = 2_000;
+/// Timeout of each socket operation (connect, write, CONNACK read).
+const SOCKET_TIMEOUT_MS: u32 = 500;
+/// Timeout of the read that collects broker answers before the next PINGREQ.
+const DRAIN_TIMEOUT_MS: u32 = 1;
 const POLL_INTERVAL_MS: u64 = 100;
-/// Minimum spacing between broker connection attempts.
+/// Spacing between broker connection attempts; it doubles after every failed
+/// attempt up to CONNECT_RETRY_MAX_MS.
 const CONNECT_RETRY_MS: u64 = 5_000;
+const CONNECT_RETRY_MAX_MS: u64 = 60_000;
 /// Idle time after which a PINGREQ keeps the broker session alive (must stay
 /// below KEEPALIVE_SECS).
 const PING_INTERVAL_MS: u64 = 30_000;
 const MQTT_PINGREQ: [u8; 2] = [0xC0, 0x00];
+/// CONNACK: packet type 2, remaining length 2.
+const MQTT_CONNACK_TYPE: u8 = 0x20;
+const MQTT_CONNACK_REMAINING: u8 = 0x02;
 
 const NVS_URL: &str = "mqtt_url";
 const NVS_USER: &str = "username";
-const NVS_PASS: &str = "password";
 const RMEM_PASS: &str = "mqtt_pass";
 const NVS_TOPIC: &str = "topic";
 
@@ -48,6 +58,7 @@ const CTX_URL: u32 = 1;
 const CTX_USER: u32 = 2;
 const CTX_PASS: u32 = 3;
 const CTX_TOPIC: u32 = 4;
+const CTX_PASS_CLEAR: u32 = 5;
 
 // Canvas key callback delivers the firmware KeyCodes char: '3' opens the
 // settings menu, 'N' (back) leaves the view. A canvas view with a key
@@ -58,11 +69,13 @@ const KEY_BACK: u32 = b'N' as u32;
 const URL_MAX_LEN: u16 = 160;
 const USER_MAX_LEN: u16 = 96;
 const PASS_MAX_LEN: u16 = 96;
+/// Bytes of the stored password: PASS_MAX_LEN characters in UTF-8.
+const PASS_MAX_BYTES: usize = 4 * PASS_MAX_LEN as usize;
 const TOPIC_MAX_LEN: u16 = 128;
 
 // Grove (2/3) and SAO (15/16) are covered by the grove/sao manifest caps;
-// the 40-pin header GPIOs are covered by the manifest gpio_pins list. All pin
-// numbers here must stay within the firmware user-pin whitelist.
+// the 40-pin header GPIOs are covered by the manifest gpio_pins list. Every
+// pin here is allowed by the firmware GPIO policy in every build.
 const PINS: &[(u8, &str)] = &[
     (gpio::pins::GROVE_0, "grove0"),
     (gpio::pins::GROVE_1, "grove1"),
@@ -74,10 +87,7 @@ const PINS: &[(u8, &str)] = &[
     (7, "io7"),
     (9, "io9"),
     (14, "io14"),
-    (38, "io38"),
     (40, "io40"),
-    (43, "io43"),
-    (44, "io44"),
 ];
 
 const PIN_COUNT: usize = PINS.len();
@@ -89,20 +99,6 @@ enum PublishState {
     Failed,
 }
 
-struct PluginCell<T>(RefCell<T>);
-unsafe impl<T> Sync for PluginCell<T> {}
-impl<T> PluginCell<T> {
-    const fn new(v: T) -> Self {
-        Self(RefCell::new(v))
-    }
-}
-impl<T> core::ops::Deref for PluginCell<T> {
-    type Target = RefCell<T>;
-    fn deref(&self) -> &RefCell<T> {
-        &self.0
-    }
-}
-
 static LAST_LEVELS: PluginCell<[bool; PIN_COUNT]> = PluginCell::new([false; PIN_COUNT]);
 static HAVE_LEVELS: PluginCell<bool> = PluginCell::new(false);
 static LAST_POLL_MS: PluginCell<u64> = PluginCell::new(0);
@@ -110,6 +106,10 @@ static LAST_PUBLISH: PluginCell<PublishState> = PluginCell::new(PublishState::Ne
 static CONN: PluginCell<Option<socket::TcpStream>> = PluginCell::new(None);
 static LAST_CONNECT_MS: PluginCell<u64> = PluginCell::new(0);
 static LAST_TX_MS: PluginCell<u64> = PluginCell::new(0);
+/// Current spacing between connection attempts.
+static RETRY_MS: PluginCell<u64> = PluginCell::new(CONNECT_RETRY_MS);
+/// A PINGREQ was sent and no broker answer was read since.
+static PING_PENDING: PluginCell<bool> = PluginCell::new(false);
 
 struct MqttTarget {
     host: String,
@@ -201,58 +201,64 @@ fn encode_publish(topic: &str, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-fn config_url() -> String {
-    nvs::get_str(NVS_URL, URL_MAX_LEN as usize)
+fn config_url() -> cdc_badge_plugin::Result<String> {
+    Ok(nvs::get_str(NVS_URL, URL_MAX_LEN as usize)?
         .unwrap_or_default()
         .trim()
-        .to_string()
+        .to_string())
 }
 
-fn config_user() -> String {
-    nvs::get_str(NVS_USER, USER_MAX_LEN as usize).unwrap_or_default()
+fn config_user() -> cdc_badge_plugin::Result<String> {
+    Ok(nvs::get_str(NVS_USER, USER_MAX_LEN as usize)?.unwrap_or_default())
 }
 
-/// Password from retained memory; a value left in NVS by an earlier version
-/// is moved over once and erased there.
-fn config_pass() -> String {
-    if let Ok(bytes) = rmem::read(RMEM_PASS, PASS_MAX_LEN as usize) {
-        if let Ok(s) = String::from_utf8(bytes) {
-            return s;
-        }
+/// Password from retained memory, empty when none is stored.
+fn config_pass() -> cdc_badge_plugin::Result<String> {
+    match rmem::read(RMEM_PASS, PASS_MAX_BYTES) {
+        Ok(bytes) => String::from_utf8(bytes).map_err(|_| Error::Generic),
+        Err(Error::NotFound) => Ok(String::new()),
+        Err(e) => Err(e),
     }
-    let legacy = nvs::get_str(NVS_PASS, PASS_MAX_LEN as usize).unwrap_or_default();
-    if !legacy.is_empty() && rmem::write(RMEM_PASS, legacy.as_bytes()).is_ok() {
-        let _ = nvs::erase(NVS_PASS);
+}
+
+fn store_pass(value: &str) -> cdc_badge_plugin::Result<()> {
+    rmem::write(RMEM_PASS, value.as_bytes())
+}
+
+fn clear_pass() -> cdc_badge_plugin::Result<()> {
+    match rmem::erase(RMEM_PASS) {
+        Ok(()) | Err(Error::NotFound) => Ok(()),
+        Err(e) => Err(e),
     }
-    legacy
 }
 
-fn store_pass(value: &str) {
-    let _ = if value.is_empty() {
-        rmem::erase(RMEM_PASS)
-    } else {
-        rmem::write(RMEM_PASS, value.as_bytes())
-    };
+/// MQTT client id unique per badge: prefix and station MAC.
+fn client_id() -> cdc_badge_plugin::Result<String> {
+    let mut id = String::from(CLIENT_ID_PREFIX);
+    for b in wifi::mac()? {
+        id.push_str(&format!("{:02x}", b));
+    }
+    Ok(id)
 }
 
-fn config_topic() -> String {
-    let topic = nvs::get_str(NVS_TOPIC, TOPIC_MAX_LEN as usize)
+fn config_topic() -> cdc_badge_plugin::Result<String> {
+    let topic = nvs::get_str(NVS_TOPIC, TOPIC_MAX_LEN as usize)?
         .unwrap_or_default()
         .trim()
         .to_string();
     if topic.is_empty() {
-        DEFAULT_TOPIC.to_string()
+        Ok(DEFAULT_TOPIC.to_string())
     } else {
-        topic
+        Ok(topic)
     }
 }
 
-fn read_levels() -> [bool; PIN_COUNT] {
+fn read_levels() -> cdc_badge_plugin::Result<[bool; PIN_COUNT]> {
     let mut levels = [false; PIN_COUNT];
     for (i, (pin, _name)) in PINS.iter().enumerate() {
-        levels[i] = gpio::read(*pin).unwrap_or(false);
+        levels[i] = gpio::read(*pin)?;
     }
-    levels
+    Ok(levels)
 }
 
 fn level_u8(v: bool) -> u8 {
@@ -298,10 +304,11 @@ fn write_all(stream: &socket::TcpStream, mut data: &[u8]) -> Result<(), &'static
 
 /// Open a broker session (CONNECT + CONNACK).
 fn mqtt_connect() -> Result<socket::TcpStream, &'static str> {
-    let url = config_url();
+    let url = config_url().map_err(|_| "url read failed")?;
     let target = parse_mqtt_url(&url).ok_or("invalid url: expected host or mqtt://host[:port]")?;
-    let user = config_user();
-    let pass = config_pass();
+    let user = config_user().map_err(|_| "username read failed")?;
+    let pass = config_pass().map_err(|_| "password read failed")?;
+    let client_id = client_id().map_err(|_| "mac read failed")?;
     let user_opt = if user.is_empty() {
         None
     } else {
@@ -315,14 +322,19 @@ fn mqtt_connect() -> Result<socket::TcpStream, &'static str> {
 
     let stream = socket::TcpStream::connect(&target.host, target.port, SOCKET_TIMEOUT_MS)
         .map_err(|_| "tcp connect failed")?;
-    let connect = encode_connect(CLIENT_ID, user_opt, pass_opt);
+    let connect = encode_connect(&client_id, user_opt, pass_opt);
     write_all(&stream, &connect)?;
 
     let mut connack = [0u8; 4];
-    let n = stream
-        .read(&mut connack, SOCKET_TIMEOUT_MS)
-        .map_err(|_| "connack read failed")?;
-    if n < 4 || connack[0] != 0x20 {
+    let mut got = 0;
+    while got < connack.len() {
+        match stream.read(&mut connack[got..], SOCKET_TIMEOUT_MS) {
+            Ok(0) => return Err("no connack from broker"),
+            Ok(n) => got += n,
+            Err(_) => return Err("connack read failed"),
+        }
+    }
+    if connack[0] != MQTT_CONNACK_TYPE || connack[1] != MQTT_CONNACK_REMAINING {
         return Err("no connack from broker");
     }
     // connack[3] is the MQTT CONNACK return code (0x00 = accepted).
@@ -338,18 +350,36 @@ fn mqtt_connect() -> Result<socket::TcpStream, &'static str> {
     Ok(stream)
 }
 
-/// Send on the open broker session; reconnect at most every
-/// CONNECT_RETRY_MS so a flapping broker cannot stall the tick.
+/// Open a session unless one is open. Attempts are RETRY_MS apart, and
+/// RETRY_MS doubles after a failed attempt.
+fn mqtt_ensure_connected(now: u64) -> Result<(), &'static str> {
+    if CONN.borrow().is_some() {
+        return Ok(());
+    }
+    let last = *LAST_CONNECT_MS.borrow();
+    let retry = *RETRY_MS.borrow();
+    if last != 0 && now.wrapping_sub(last) < retry {
+        return Err("not connected");
+    }
+    *LAST_CONNECT_MS.borrow_mut() = now;
+    match mqtt_connect() {
+        Ok(stream) => {
+            *CONN.borrow_mut() = Some(stream);
+            *RETRY_MS.borrow_mut() = CONNECT_RETRY_MS;
+            *PING_PENDING.borrow_mut() = false;
+            Ok(())
+        }
+        Err(reason) => {
+            *RETRY_MS.borrow_mut() = (retry * 2).min(CONNECT_RETRY_MAX_MS);
+            Err(reason)
+        }
+    }
+}
+
+/// Send on the broker session, opening one first when needed.
 fn mqtt_send(packet: &[u8]) -> Result<(), &'static str> {
     let now = time::uptime_ms();
-    if CONN.borrow().is_none() {
-        let last = *LAST_CONNECT_MS.borrow();
-        if last != 0 && now.wrapping_sub(last) < CONNECT_RETRY_MS {
-            return Err("not connected");
-        }
-        *LAST_CONNECT_MS.borrow_mut() = now;
-        *CONN.borrow_mut() = Some(mqtt_connect()?);
-    }
+    mqtt_ensure_connected(now)?;
     let result = match CONN.borrow().as_ref() {
         Some(stream) => write_all(stream, packet),
         None => Err("not connected"),
@@ -363,13 +393,44 @@ fn mqtt_send(packet: &[u8]) -> Result<(), &'static str> {
 }
 
 fn mqtt_publish(payload: &str) -> Result<(), &'static str> {
-    let publish = encode_publish(&config_topic(), payload.as_bytes());
+    let topic = config_topic().map_err(|_| "topic read failed")?;
+    let publish = encode_publish(&topic, payload.as_bytes());
     mqtt_send(&publish)
 }
 
+/// Read what the broker sent since the last call.
+/// \return `false` when the session is dead: the broker closed it, the read
+///         failed, or a PINGREQ is still unanswered.
+fn drain_input() -> bool {
+    let mut buf = [0u8; 16];
+    let read = match CONN.borrow().as_ref() {
+        Some(stream) => stream.read(&mut buf, DRAIN_TIMEOUT_MS),
+        None => return false,
+    };
+    match read {
+        Ok(0) => false,
+        Ok(_) => {
+            *PING_PENDING.borrow_mut() = false;
+            true
+        }
+        Err(Error::Timeout) => !*PING_PENDING.borrow(),
+        Err(_) => false,
+    }
+}
+
+/// Every PING_INTERVAL_MS without traffic: check the answer to the previous
+/// PINGREQ, then send the next one. A dead session is dropped and reopened.
 fn mqtt_keepalive(now_ms: u64) {
-    if CONN.borrow().is_some() && now_ms.wrapping_sub(*LAST_TX_MS.borrow()) >= PING_INTERVAL_MS {
-        let _ = mqtt_send(&MQTT_PINGREQ);
+    if CONN.borrow().is_none() || now_ms.wrapping_sub(*LAST_TX_MS.borrow()) < PING_INTERVAL_MS {
+        return;
+    }
+    if !drain_input() {
+        log::warn(TAG, "broker session lost");
+        *CONN.borrow_mut() = None;
+    }
+    match mqtt_send(&MQTT_PINGREQ) {
+        Ok(()) => *PING_PENDING.borrow_mut() = true,
+        Err(reason) => log::warn(TAG, reason),
     }
 }
 
@@ -401,11 +462,11 @@ fn publish_change(pin_name: &str, level: bool) {
     remember_publish(mqtt_publish(&payload));
 }
 
-fn draw_canvas() {
+fn draw_canvas() -> cdc_badge_plugin::Result<()> {
     let levels = *LAST_LEVELS.borrow();
     let have_levels = *HAVE_LEVELS.borrow();
     let last_publish = *LAST_PUBLISH.borrow();
-    let target = config_url();
+    let target = config_url()?;
     let not_configured;
     let target_label: &str = if target.is_empty() {
         not_configured = i18n::tr_key("not_configured");
@@ -413,24 +474,28 @@ fn draw_canvas() {
     } else {
         &target
     };
-    let wifi_label = wifi::ip().unwrap_or_else(|| "-".to_string());
+    let wifi_label = wifi::ip().unwrap_or_else(|_| "-".to_string());
     let publish_label = match last_publish {
         PublishState::Never => i18n::tr_key("never"),
         PublishState::Ok => i18n::tr_key("ok"),
         PublishState::Failed => i18n::tr_key("failed"),
     };
 
-    let (w, h) = canvas::body_size();
-    canvas::clear();
-    canvas::set_text_size(1);
-    canvas::draw_text(0, 0, &format!("MQTT: {}", target_label));
-    canvas::draw_text(0, 12, &format!("{}: {}", i18n::tr_key("wifi"), wifi_label));
+    let (w, h) = canvas::body_size()?;
+    canvas::clear()?;
+    canvas::set_text_size(1)?;
+    canvas::draw_text(
+        0,
+        0,
+        &format!("MQTT ({}): {}", i18n::tr_key("unencrypted"), target_label),
+    )?;
+    canvas::draw_text(0, 12, &format!("{}: {}", i18n::tr_key("wifi"), wifi_label))?;
     canvas::draw_text(
         0,
         24,
         &format!("{}: {}", i18n::tr_key("last_publish"), publish_label),
-    );
-    canvas::hline(0, 35, w as i16);
+    )?;
+    canvas::hline(0, 35, w as i16)?;
 
     // Pin grid: fill columns top-to-bottom, then wrap to the next column so all
     // pins stay visible on the wide display without scrolling.
@@ -446,36 +511,41 @@ fn draw_canvas() {
         let value = if have_levels { level_u8(levels[i]) } else { 0 };
         let x = (i / rows) as i16 * col_w;
         let y = PIN_TOP + (i % rows) as i16 * ROW_H;
-        canvas::draw_text(x, y, &format!("{}:{}", name, value));
+        canvas::draw_text(x, y, &format!("{}:{}", name, value))?;
     }
-    canvas::commit(false);
+    canvas::commit(false)?;
+    Ok(())
 }
 
-fn open_settings_menu() {
+fn open_settings_menu() -> cdc_badge_plugin::Result<()> {
     ui::ContextMenuBuilder::new(i18n::tr_key("settings"))
         .on_select(ACT_CTX_PICK)
         .item(i18n::tr_key("mqtt_url"), CTX_URL, ui::UI_ICON_ANGLE)
         .item(i18n::tr_key("username"), CTX_USER, ui::UI_ICON_MALE)
         .item(i18n::tr_key("password"), CTX_PASS, ui::UI_ICON_PARAGRAPH)
+        .item(
+            i18n::tr_key("password_clear"),
+            CTX_PASS_CLEAR,
+            ui::UI_ICON_REMOVE,
+        )
         .item(i18n::tr_key("topic"), CTX_TOPIC, ui::UI_ICON_SECTION)
-        .push();
+        .push()
 }
 
-fn poll_gpio(now_ms: u64) {
+fn poll_gpio(now_ms: u64) -> cdc_badge_plugin::Result<()> {
     if now_ms.wrapping_sub(*LAST_POLL_MS.borrow()) < POLL_INTERVAL_MS {
-        return;
+        return Ok(());
     }
     *LAST_POLL_MS.borrow_mut() = now_ms;
     mqtt_keepalive(now_ms);
 
-    let next = read_levels();
+    let next = read_levels()?;
     if !*HAVE_LEVELS.borrow() {
         *LAST_LEVELS.borrow_mut() = next;
         *HAVE_LEVELS.borrow_mut() = true;
-        draw_canvas();
+        draw_canvas()?;
         publish_snapshot(&next);
-        draw_canvas();
-        return;
+        return draw_canvas();
     }
 
     let mut current = LAST_LEVELS.borrow_mut();
@@ -483,12 +553,127 @@ fn poll_gpio(now_ms: u64) {
         if current[i] != next[i] {
             current[i] = next[i];
             drop(current);
-            draw_canvas();
+            draw_canvas()?;
             publish_change(name, next[i]);
-            draw_canvas();
+            draw_canvas()?;
             current = LAST_LEVELS.borrow_mut();
         }
     }
+    Ok(())
+}
+
+fn open_canvas() -> cdc_badge_plugin::Result<()> {
+    *LAST_LEVELS.borrow_mut() = read_levels()?;
+    *HAVE_LEVELS.borrow_mut() = true;
+    *LAST_PUBLISH.borrow_mut() = PublishState::Never;
+    log::info(TAG, &format!("enter: url='{}'", config_url()?));
+    canvas::push(i18n::tr_meta("name"), ACT_CANVAS_KEY, 0)?;
+    canvas::set_footer(i18n::tr_key("hint_main"))?;
+    draw_canvas()?;
+    let levels = *LAST_LEVELS.borrow();
+    publish_snapshot(&levels);
+    draw_canvas()
+}
+
+/// Toast the outcome of a password change; a failure is logged too.
+fn report_stored(result: cdc_badge_plugin::Result<()>) -> cdc_badge_plugin::Result<()> {
+    match result {
+        Ok(()) => ui::push_toast(i18n::tr_key("saved"), ui::UI_ICON_SUCCESS, 1000),
+        Err(e) => {
+            log::warn(TAG, &format!("password store failed: {:?}", e));
+            ui::push_toast(i18n::tr_key("save_failed"), ui::UI_ICON_ERROR, 1500)
+        }
+    }
+}
+
+fn handle_action(action_id: u32, idx: u32, user_data: u32) -> cdc_badge_plugin::Result<()> {
+    match action_id {
+        ACT_CANVAS_KEY => {
+            if user_data == KEY_MENU || idx == KEY_MENU {
+                open_settings_menu()?;
+            } else if user_data == KEY_BACK {
+                ui::pop()?;
+            }
+        }
+        ACT_CTX_PICK => match user_data {
+            CTX_URL => {
+                let initial = config_url()?;
+                ui::push_t9_input(
+                    i18n::tr_key("mqtt_url"),
+                    Some(&initial),
+                    URL_MAX_LEN,
+                    ACT_URL_DONE,
+                )?;
+            }
+            CTX_USER => {
+                let initial = config_user()?;
+                ui::push_t9_input(
+                    i18n::tr_key("username"),
+                    Some(&initial),
+                    USER_MAX_LEN,
+                    ACT_USER_DONE,
+                )?;
+            }
+            CTX_PASS => {
+                ui::push_password(i18n::tr_key("password"), None, PASS_MAX_LEN, ACT_PASS_DONE)?;
+            }
+            CTX_PASS_CLEAR => {
+                let cleared = clear_pass();
+                *CONN.borrow_mut() = None;
+                report_stored(cleared)?;
+            }
+            CTX_TOPIC => {
+                let initial = config_topic()?;
+                ui::push_t9_input(
+                    i18n::tr_key("topic"),
+                    Some(&initial),
+                    TOPIC_MAX_LEN,
+                    ACT_TOPIC_DONE,
+                )?;
+            }
+            _ => {}
+        },
+        ACT_URL_DONE => {
+            if user_data == 1 {
+                if let Some(value) = ui::consume_input_text(URL_MAX_LEN as usize)? {
+                    nvs::set_str(NVS_URL, value.trim())?;
+                    *CONN.borrow_mut() = None;
+                }
+            }
+            draw_canvas()?;
+        }
+        ACT_USER_DONE => {
+            if user_data == 1 {
+                if let Some(value) = ui::consume_input_text(USER_MAX_LEN as usize)? {
+                    nvs::set_str(NVS_USER, value.trim())?;
+                    *CONN.borrow_mut() = None;
+                }
+            }
+            draw_canvas()?;
+        }
+        ACT_PASS_DONE => {
+            if user_data == 1 {
+                if let Some(value) = ui::consume_input_text(PASS_MAX_LEN as usize)? {
+                    if !value.is_empty() {
+                        let stored = store_pass(&value);
+                        *CONN.borrow_mut() = None;
+                        report_stored(stored)?;
+                    }
+                }
+            }
+            draw_canvas()?;
+        }
+        ACT_TOPIC_DONE => {
+            if user_data == 1 {
+                if let Some(value) = ui::consume_input_text(TOPIC_MAX_LEN as usize)? {
+                    nvs::set_str(NVS_TOPIC, value.trim())?;
+                }
+            }
+            draw_canvas()?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 #[no_mangle]
@@ -498,7 +683,7 @@ pub extern "C" fn plugin_init() -> i32 {
             log::error(TAG, "gpio direction failed");
             return -1;
         }
-        let _ = gpio::set_pull(*pin, gpio::Pull::Down);
+        log::if_err(TAG, gpio::set_pull(*pin, gpio::Pull::Down));
     }
     0
 }
@@ -506,23 +691,14 @@ pub extern "C" fn plugin_init() -> i32 {
 #[no_mangle]
 pub extern "C" fn plugin_deinit() -> i32 {
     for (pin, _name) in PINS {
-        gpio::release(*pin);
+        log::if_err(TAG, gpio::release(*pin));
     }
     0
 }
 
 #[no_mangle]
 pub extern "C" fn plugin_on_enter() -> i32 {
-    *LAST_LEVELS.borrow_mut() = read_levels();
-    *HAVE_LEVELS.borrow_mut() = true;
-    *LAST_PUBLISH.borrow_mut() = PublishState::Never;
-    log::info(TAG, &format!("enter: url='{}'", config_url()));
-    canvas::push(i18n::tr_meta("name"), ACT_CANVAS_KEY, 0);
-    canvas::set_footer(i18n::tr_key("hint_main"));
-    draw_canvas();
-    let levels = *LAST_LEVELS.borrow();
-    publish_snapshot(&levels);
-    draw_canvas();
+    log::if_err(TAG, open_canvas());
     0
 }
 
@@ -536,134 +712,136 @@ pub extern "C" fn plugin_on_exit() -> i32 {
 
 #[no_mangle]
 pub extern "C" fn plugin_on_tick(uptime_ms: u64) -> i32 {
-    poll_gpio(uptime_ms);
+    log::if_err(TAG, poll_gpio(uptime_ms));
     0
 }
 
 #[no_mangle]
 pub extern "C" fn plugin_on_action(action_id: u32, idx: u32, user_data: u32) -> i32 {
-    match action_id {
-        ACT_CANVAS_KEY => {
-            if user_data == KEY_MENU || idx == KEY_MENU {
-                open_settings_menu();
-            } else if user_data == KEY_BACK {
-                ui::pop();
-            }
-        }
-        ACT_CTX_PICK => match user_data {
-            CTX_URL => {
-                let initial = config_url();
-                ui::push_t9_input(
-                    i18n::tr_key("mqtt_url"),
-                    Some(&initial),
-                    URL_MAX_LEN,
-                    ACT_URL_DONE,
-                );
-            }
-            CTX_USER => {
-                let initial = config_user();
-                ui::push_t9_input(
-                    i18n::tr_key("username"),
-                    Some(&initial),
-                    USER_MAX_LEN,
-                    ACT_USER_DONE,
-                );
-            }
-            CTX_PASS => {
-                let initial = config_pass();
-                ui::push_password(
-                    i18n::tr_key("password"),
-                    Some(&initial),
-                    PASS_MAX_LEN,
-                    ACT_PASS_DONE,
-                );
-            }
-            CTX_TOPIC => {
-                let initial = config_topic();
-                ui::push_t9_input(
-                    i18n::tr_key("topic"),
-                    Some(&initial),
-                    TOPIC_MAX_LEN,
-                    ACT_TOPIC_DONE,
-                );
-            }
-            _ => {}
-        },
-        ACT_URL_DONE => {
-            if user_data == 1 {
-                if let Some(value) = ui::consume_input_text(URL_MAX_LEN as usize) {
-                    let _ = nvs::set_str(NVS_URL, value.trim());
-                    *CONN.borrow_mut() = None;
-                }
-            }
-            draw_canvas();
-        }
-        ACT_USER_DONE => {
-            if user_data == 1 {
-                if let Some(value) = ui::consume_input_text(USER_MAX_LEN as usize) {
-                    let _ = nvs::set_str(NVS_USER, value.trim());
-                    *CONN.borrow_mut() = None;
-                }
-            }
-            draw_canvas();
-        }
-        ACT_PASS_DONE => {
-            if user_data == 1 {
-                if let Some(value) = ui::consume_input_text(PASS_MAX_LEN as usize) {
-                    store_pass(value.trim());
-                    *CONN.borrow_mut() = None;
-                }
-            }
-            draw_canvas();
-        }
-        ACT_TOPIC_DONE => {
-            if user_data == 1 {
-                if let Some(value) = ui::consume_input_text(TOPIC_MAX_LEN as usize) {
-                    let _ = nvs::set_str(NVS_TOPIC, value.trim());
-                }
-            }
-            draw_canvas();
-        }
-        _ => {}
-    }
+    log::if_err(TAG, handle_action(action_id, idx, user_data));
     0
 }
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
+    use core::cell::RefCell;
+    use core::ffi::{c_char, c_int, CStr};
+    use std::collections::VecDeque;
 
-    #[test]
-    fn parses_mqtt_url_with_default_port() {
-        let parsed = parse_mqtt_url("mqtt://broker.local").unwrap();
-        assert_eq!(parsed.host, "broker.local");
-        assert_eq!(parsed.port, 1883);
+    const MAC: [u8; 6] = [0x02, 0xab, 0xcd, 0x01, 0x23, 0x45];
+    const BROKER: &str = "broker.local";
+
+    std::thread_local! {
+        /// Chunks `host_socket_read` hands out, one per call; empty means EOF.
+        static BROKER_REPLY: RefCell<VecDeque<Vec<u8>>> = const { RefCell::new(VecDeque::new()) };
+        /// Bytes `host_socket_write` received.
+        static SENT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[no_mangle]
+    extern "C" fn host_log(_level: u8, _tag: *const c_char, _msg: *const c_char) {}
+
+    #[no_mangle]
+    extern "C" fn host_nvs_get_str(key: *const c_char, buf: *mut c_char, size: usize) -> c_int {
+        if unsafe { CStr::from_ptr(key) }.to_bytes() != NVS_URL.as_bytes() {
+            return cdc_badge_plugin::ffi::HOST_ERR_NOT_FOUND;
+        }
+        let n = BROKER.len().min(size - 1);
+        unsafe {
+            core::ptr::copy_nonoverlapping(BROKER.as_ptr(), buf.cast(), n);
+            *buf.add(n) = 0;
+        }
+        0
+    }
+
+    #[no_mangle]
+    extern "C" fn host_rmem_read_named(_name: *const c_char, _buf: *mut u8, _size: usize) -> c_int {
+        cdc_badge_plugin::ffi::HOST_ERR_NOT_FOUND
+    }
+
+    #[no_mangle]
+    extern "C" fn host_wifi_mac(out: *mut u8) -> c_int {
+        unsafe { core::ptr::copy_nonoverlapping(MAC.as_ptr(), out, MAC.len()) };
+        0
+    }
+
+    #[no_mangle]
+    extern "C" fn host_socket_open(
+        _proto: u8,
+        _host: *const c_char,
+        _port: u16,
+        _to: u32,
+    ) -> c_int {
+        1
+    }
+
+    #[no_mangle]
+    extern "C" fn host_socket_write(_h: c_int, data: *const u8, len: usize, _to: u32) -> c_int {
+        SENT.with_borrow_mut(|s| {
+            s.extend_from_slice(unsafe { core::slice::from_raw_parts(data, len) })
+        });
+        len as c_int
+    }
+
+    #[no_mangle]
+    extern "C" fn host_socket_read(_h: c_int, out: *mut u8, cap: usize, _to: u32) -> c_int {
+        let chunk = BROKER_REPLY
+            .with_borrow_mut(|q| q.pop_front())
+            .unwrap_or_default();
+        let n = chunk.len().min(cap);
+        unsafe { core::ptr::copy_nonoverlapping(chunk.as_ptr(), out, n) };
+        n as c_int
+    }
+
+    #[no_mangle]
+    extern "C" fn host_socket_close(_h: c_int) -> c_int {
+        0
+    }
+
+    /// Run `mqtt_connect` against a broker that answers with `chunks`.
+    fn connect_with(chunks: &[&[u8]]) -> Result<(), &'static str> {
+        SENT.take();
+        BROKER_REPLY.set(chunks.iter().map(|c| c.to_vec()).collect());
+        mqtt_connect().map(drop)
     }
 
     #[test]
-    fn parses_mqtt_url_with_explicit_port() {
-        let parsed = parse_mqtt_url("mqtt://10.0.0.5:1884").unwrap();
-        assert_eq!(parsed.host, "10.0.0.5");
-        assert_eq!(parsed.port, 1884);
+    fn connack_split_over_two_reads_is_accepted() {
+        assert_eq!(connect_with(&[&[0x20, 0x02], &[0x00, 0x00]]), Ok(()));
     }
 
     #[test]
-    fn rejects_unsupported_mqtt_scheme() {
+    fn connack_with_wrong_remaining_length_is_refused() {
+        assert!(connect_with(&[&[0x20, 0xff, 0xff, 0x00]]).is_err());
+    }
+
+    #[test]
+    fn broker_closing_before_connack_is_refused() {
+        assert!(connect_with(&[&[0x20, 0x02]]).is_err());
+    }
+
+    #[test]
+    fn client_id_comes_from_the_mac() {
+        assert_eq!(connect_with(&[&[0x20, 0x02, 0x00, 0x00]]), Ok(()));
+        let id = b"cdcbadge02abcd012345";
+        assert!(SENT.take().windows(id.len()).any(|w| w == id));
+    }
+
+    #[test]
+    fn mqtt_url_forms() {
+        for (url, host, port) in [
+            ("mqtt://broker.local", "broker.local", 1883),
+            ("mqtt://10.0.0.5:1884", "10.0.0.5", 1884),
+            ("10.0.0.4", "10.0.0.4", 1883),
+            ("10.0.0.4:1884", "10.0.0.4", 1884),
+        ] {
+            let parsed = parse_mqtt_url(url).unwrap();
+            assert_eq!((parsed.host.as_str(), parsed.port), (host, port), "{url}");
+        }
         assert!(parse_mqtt_url("mqtts://broker.local").is_none());
-    }
-
-    #[test]
-    fn parses_bare_host_with_default_scheme_and_port() {
-        let parsed = parse_mqtt_url("10.0.0.4").unwrap();
-        assert_eq!(parsed.host, "10.0.0.4");
-        assert_eq!(parsed.port, 1883);
-    }
-
-    #[test]
-    fn parses_bare_host_with_explicit_port() {
-        let parsed = parse_mqtt_url("10.0.0.4:1884").unwrap();
-        assert_eq!(parsed.host, "10.0.0.4");
-        assert_eq!(parsed.port, 1884);
     }
 
     #[test]

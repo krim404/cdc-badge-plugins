@@ -6,10 +6,9 @@
 //! layout matches the `qr` and `surface` modules: packed rows, MSB-first,
 //! a set bit is black.
 
-use crate::{check, Error, Result};
+use crate::{check, ffi, Error, Result};
 use alloc::vec;
 use alloc::vec::Vec;
-use core::ffi::c_int;
 
 /// Host limit for `target_w`.
 pub const MAX_TARGET_W: u16 = 1024;
@@ -24,16 +23,14 @@ pub struct MonoImage {
     pub height_px: u16,
 }
 
-/// \brief Native dimensions of an encoded PNG/JPEG, or `None` on a decode error.
-pub fn info(data: &[u8]) -> Option<(u16, u16)> {
+/// \brief Native dimensions of an encoded PNG/JPEG.
+/// \return `(width, height)`, `Err(Error::Generic)` for an unsupported or
+///         corrupt image, `Err` on other failures.
+pub fn info(data: &[u8]) -> Result<(u16, u16)> {
     let mut w: u16 = 0;
     let mut h: u16 = 0;
-    let rc = unsafe { host_image_info(crate::slice_ptr(data), data.len(), &mut w, &mut h) };
-    if rc == 0 {
-        Some((w, h))
-    } else {
-        None
-    }
+    check(unsafe { ffi::host_image_info(crate::slice_ptr(data), data.len(), &mut w, &mut h) })?;
+    Ok((w, h))
 }
 
 /// \brief Decode, scale to `target_w` (aspect preserved) and dither to 1-bpp.
@@ -41,7 +38,7 @@ pub fn info(data: &[u8]) -> Option<(u16, u16)> {
 /// \return `Err(InvalidArg)` when the scaled output would exceed
 ///         [`MAX_OUTPUT_BYTES`].
 pub fn render(data: &[u8], target_w: u16) -> Result<MonoImage> {
-    let (w, h) = info(data).ok_or(Error::Generic)?;
+    let (w, h) = info(data)?;
     if w == 0 || h == 0 || target_w == 0 || target_w > MAX_TARGET_W {
         return Err(Error::InvalidArg);
     }
@@ -58,7 +55,7 @@ pub fn render(data: &[u8], target_w: u16) -> Result<MonoImage> {
     let mut stride_out: u16 = 0;
     let mut height_out: u16 = 0;
     let rc = unsafe {
-        host_image_render(
+        ffi::host_image_render(
             crate::slice_ptr(data),
             data.len(),
             target_w,
@@ -76,18 +73,4 @@ pub fn render(data: &[u8], target_w: u16) -> Result<MonoImage> {
         width_px: target_w,
         height_px: height_out,
     })
-}
-
-#[link(wasm_import_module = "cdc")]
-extern "C" {
-    fn host_image_info(data: *const u8, len: usize, out_w: *mut u16, out_h: *mut u16) -> c_int;
-    fn host_image_render(
-        data: *const u8,
-        len: usize,
-        target_w: u16,
-        out: *mut u8,
-        out_size: usize,
-        out_stride_bytes: *mut u16,
-        out_height_px: *mut u16,
-    ) -> c_int;
 }

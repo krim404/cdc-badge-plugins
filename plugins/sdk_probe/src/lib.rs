@@ -2,10 +2,12 @@
 //! \brief Serial SDK probe: exercises every SDK binding once and logs the
 //!        result to the serial console.
 //!
-//! Load it over serial (`PLUGIN LOAD ...`). On entry it shows a "running"
-//! toast, waits ~1s, then walks every SDK module, writing one log line per
-//! function it calls, and finally shows a "done" toast. The display only
-//! ever shows those two toasts; all detail goes to the serial log.
+//! The web installer does not offer it: install it with `tools/upload.py`
+//! of the firmware repo. On entry it pushes a status list and shows a
+//! "running" toast; once the toast is gone it walks every SDK module, writing
+//! one log line per function it calls, and finally shows a "done" toast. The
+//! status list stays until the user leaves it with N, which stops the plugin;
+//! all detail goes to the serial log.
 //!
 //! It is non-destructive by construction: the host sandboxes plugins
 //! (per-namespace NVS, name-pooled rmem, capability-gated GPIO/I2C/SAO/
@@ -50,7 +52,7 @@ use alloc::string::String;
 use cdc_badge_plugin::{
     ble, canvas, cmd, crypto, display, event, feature, fs, gpio, http, i18n, i2c, image, keypad,
     lifecycle, lockscreen, log, net, nvs, pixel_strip, plugin_main, power, qr, random, rmem, sao,
-    secure_element, socket, surface, sysinfo, time, ui, usb, vcard, wifi,
+    secure_element, socket, surface, sysinfo, time, ui, usb, vcard, wifi, Error, PluginCell,
 };
 
 plugin_main!();
@@ -61,25 +63,41 @@ const TAG: &str = "probe";
 /// ECC key name declared in meta.json `capabilities.ecc`.
 const ECC_KEY: &str = "probe";
 
+/// SAO EEPROM bytes read before the write test and compared after it: the
+/// window the firmware compares to detect the address width.
+const SAO_WINDOW_LEN: usize = 16;
+/// Size of the address space of an EEPROM with one address byte.
+const SAO_ONE_BYTE_SPACE: u16 = 0x100;
+/// Test pattern the SAO probe writes at offset 0 and reads back.
+const SAO_PATTERN: [u8; 4] = [0xDE, 0xAD, 0xBE, 0xEF];
+
 /// Action id echoed back when the user answers the lockscreen alert.
 const ALERT_ACTION_ID: u32 = 4244;
 /// Handler action for the `probe_echo` external feature (declared in
 /// meta.json's `provides`).
 const ECHO_ACTION_ID: u32 = 4500;
 
+/// How long the "running" toast stays on screen, in milliseconds.
+const RUNNING_TOAST_MS: u16 = 1500;
+/// Time from showing a toast to its first render, in milliseconds (an upper
+/// bound); the toast's time starts at that render.
+const TOAST_RENDER_MARGIN_MS: u64 = 1000;
+/// Delay from the "running" toast to the probe run, in milliseconds, so the
+/// probe's own `ui::pop()` calls never meet that toast.
+const PROBE_DELAY_MS: u64 = RUNNING_TOAST_MS as u64 + TOAST_RENDER_MARGIN_MS;
+
 // A tiny state machine for the startup sequence. `plugin_on_tick` runs many
-// times per second; these three values track where we are in the
-// "show toast -> wait 1s -> run once" flow.
+// times per second; these values track where we are in the
+// "show toast -> wait until it is gone -> run once" flow.
 const PHASE_INIT: u8 = 0;
 const PHASE_WAIT: u8 = 1;
 const PHASE_DONE: u8 = 2;
 const PHASE_ALERT: u8 = 3;
 
-// State that must survive between tick calls lives in `static mut`. Reading or
-// writing it needs an `unsafe` block because the compiler cannot prove only
-// one place touches it at a time; on this single-threaded runtime that is fine.
-static mut PHASE: u8 = PHASE_INIT;
-static mut START_MS: u64 = 0;
+// State that must survive between tick calls lives in `PluginCell` statics
+// from the SDK: `get` reads a copy, `set` replaces the value.
+static PHASE: PluginCell<u8> = PluginCell::new(PHASE_INIT);
+static START_MS: PluginCell<u64> = PluginCell::new(0);
 
 /// Print one line to the serial log. Every probe uses this so the tag is not
 /// repeated everywhere. In your own plugin you can just call
@@ -101,7 +119,10 @@ pub extern "C" fn plugin_init() -> i32 {
     // Provider duty for `provides: ["probe_echo"]`: the handler must be
     // registered in plugin_init, or a caller's use_ext_feature() would start
     // this plugin and then hang with no one consuming the job.
-    let _ = feature::register_provider("probe_echo", ECHO_ACTION_ID);
+    log::if_err(
+        TAG,
+        feature::register_provider("probe_echo", ECHO_ACTION_ID),
+    );
     0
 }
 
@@ -112,10 +133,20 @@ pub extern "C" fn plugin_deinit() -> i32 {
     0
 }
 
-/// Runs when the plugin comes to the foreground (the user opened it).
+/// Runs when the plugin comes to the foreground (the user opened it). Pushes
+/// the plugin's first view, a one-line status list. The badge stops a
+/// foreground plugin once its last view is gone, so this list keeps the probe
+/// running until the user leaves it with N. The probe's own views stack above
+/// it and `ui::pop_to_plugin()` returns to it.
 #[no_mangle]
 pub extern "C" fn plugin_on_enter() -> i32 {
     line("enter");
+    log::if_err(
+        TAG,
+        ui::ListBuilder::new(i18n::tr_meta("name"))
+            .item(i18n::tr_key("status"), 0, ui::UI_ICON_INFO)
+            .push(),
+    );
     0
 }
 
@@ -123,6 +154,17 @@ pub extern "C" fn plugin_on_enter() -> i32 {
 #[no_mangle]
 pub extern "C" fn plugin_on_exit() -> i32 {
     0
+}
+
+/// Answers `PLUGIN CMD sdk_probe <text>`: exercises the command channel inside
+/// a dispatch. Each `cmd::reply_line` becomes one `| ` line on the serial
+/// console, followed by `OK` (the closure returned `Ok`).
+#[no_mangle]
+pub extern "C" fn plugin_on_cmd(len: u32) -> i32 {
+    cmd::handle(len, |command| {
+        cmd::reply_line(&format!("command = {:?}", command))?;
+        cmd::reply_line(&format!("cmd::REPLY_MAX = {}", cmd::REPLY_MAX))
+    })
 }
 
 /// Receives the answer to the deferred lockscreen alert: `user_data` is 1 for Y
@@ -140,12 +182,14 @@ pub extern "C" fn plugin_on_action(action_id: u32, _idx: u32, user_data: u32) ->
         // probe_echo job: consume the payload, log it, report success -
         // the minimal well-behaved provider round-trip.
         match feature::consume_job(feature::PAYLOAD_MAX) {
-            Some(job) => {
+            Ok(Some(job)) => {
                 line(&format!("probe_echo job: {} byte(s)", job.data.len()));
-                let _ = feature::report_result(feature::STATUS_DONE);
+                log::if_err(TAG, feature::report_result(feature::STATUS_DONE));
             }
-            None => {
-                let _ = feature::report_result(feature::STATUS_ERROR);
+            Ok(None) => log::if_err(TAG, feature::report_result(feature::STATUS_ERROR)),
+            Err(e) => {
+                line(&format!("feature::consume_job -> {:?}", e));
+                log::if_err(TAG, feature::report_result(feature::STATUS_ERROR));
             }
         }
     }
@@ -154,38 +198,41 @@ pub extern "C" fn plugin_on_action(action_id: u32, _idx: u32, user_data: u32) ->
 
 /// Runs once per frame while the plugin is open; `uptime_ms` is the current
 /// time in milliseconds. This uses the PHASE_* state machine to show a
-/// "running" toast on the first tick, then ~1 second later run the probe once
-/// and show a "done" toast. Deferring the heavy work keeps the first frame
-/// responsive, a good habit for any tick handler.
+/// "running" toast on the first tick, then, once that toast is gone, run the
+/// probe once and show a "done" toast. Deferring the heavy work keeps the first
+/// frame responsive, a good habit for any tick handler.
 #[no_mangle]
 pub extern "C" fn plugin_on_tick(uptime_ms: u64) -> i32 {
-    let phase = unsafe { PHASE };
+    let phase = PHASE.get();
     if phase == PHASE_INIT {
         // First tick: remember when we started and move to the waiting phase.
-        unsafe {
-            START_MS = uptime_ms;
-            PHASE = PHASE_WAIT;
-        }
+        START_MS.set(uptime_ms);
+        PHASE.set(PHASE_WAIT);
         // Pop up a short on-screen message. `tr_key` resolves the translated
         // text for the key "running" (see the plugin's i18n strings).
-        ui::push_toast(i18n::tr_key("running"), ui::UI_ICON_PLAY, 1500);
-        line("probe armed; starting in 1s");
-    } else if phase == PHASE_WAIT && uptime_ms.saturating_sub(unsafe { START_MS }) >= 1000 {
-        // 1000 ms have passed. `saturating_sub` avoids underflow if the clock
-        // ever goes backwards. Run everything once, then defer the alert demo.
-        unsafe {
-            PHASE = PHASE_DONE;
-            START_MS = uptime_ms;
-        }
+        log::if_err(
+            TAG,
+            ui::push_toast(i18n::tr_key("running"), ui::UI_ICON_PLAY, RUNNING_TOAST_MS),
+        );
+        line(&format!("probe armed; starting in {} ms", PROBE_DELAY_MS));
+    } else if phase == PHASE_WAIT && uptime_ms.saturating_sub(START_MS.get()) >= PROBE_DELAY_MS {
+        // The "running" toast is gone. `saturating_sub` avoids underflow if the
+        // clock ever goes backwards. Run everything once, then defer the alert
+        // demo.
+        PHASE.set(PHASE_DONE);
+        START_MS.set(uptime_ms);
         run_probe();
-        ui::push_toast(i18n::tr_key("done"), ui::UI_ICON_SUCCESS, 3000);
+        log::if_err(
+            TAG,
+            ui::push_toast(i18n::tr_key("done"), ui::UI_ICON_SUCCESS, 3000),
+        );
         line("probe complete");
-    } else if phase == PHASE_DONE && uptime_ms.saturating_sub(unsafe { START_MS }) >= 3500 {
+    } else if phase == PHASE_DONE && uptime_ms.saturating_sub(START_MS.get()) >= 3500 {
         // Once the "done" toast has cleared, raise the persistent Y/N alert a
-        // background plugin would use to reach the user on the lock screen. The
-        // umlauts double as a UTF-8 round-trip check; the answer arrives in
-        // plugin_on_action.
-        unsafe { PHASE = PHASE_ALERT };
+        // background plugin would use to reach the user while the badge is
+        // unlocked. The umlauts double as a UTF-8 round-trip check; the answer
+        // arrives in plugin_on_action.
+        PHASE.set(PHASE_ALERT);
         let rc = lockscreen::alert(
             "SDK probe alert: OK? äöü",
             ui::UI_ICON_ALERT,
@@ -417,7 +464,7 @@ fn probe_nvs() {
     let got = nvs::get_u32("__probe_u32");
     line(&format!(
         "nvs::set_u32/get_u32 {}",
-        pass(set.is_ok() && got == Some(0xCAFE_F00D))
+        pass(set.is_ok() && got == Ok(Some(0xCAFE_F00D)))
     ));
 
     // The same round-trip for a binary blob...
@@ -425,7 +472,7 @@ fn probe_nvs() {
     let blob_get = nvs::get_blob("__probe_blob", 32);
     line(&format!(
         "nvs::set_blob/get_blob {}",
-        pass(blob_set.is_ok() && blob_get.as_deref() == Some(&[1, 2, 3, 4][..]))
+        pass(blob_set.is_ok() && blob_get == Ok(Some([1, 2, 3, 4].to_vec())))
     ));
 
     // ...and for a text string.
@@ -433,7 +480,7 @@ fn probe_nvs() {
     let str_get = nvs::get_str("__probe_str", 32);
     line(&format!(
         "nvs::set_str/get_str {}",
-        pass(str_set.is_ok() && str_get.as_deref() == Some("hello"))
+        pass(str_set.is_ok() && str_get == Ok(Some(String::from("hello"))))
     ));
 
     // List our keys, then clean everything up so the probe is non-destructive.
@@ -466,7 +513,7 @@ fn probe_fs() {
     let read = fs::read_str("__probe.txt", 64);
     line(&format!(
         "fs::write_str/read_str {}",
-        pass(write.is_ok() && read.as_deref() == Some("hello\nworld"))
+        pass(write.is_ok() && read == Ok(Some(String::from("hello\nworld"))))
     ));
     line(&format!("fs::size = {:?}", fs::size("__probe.txt")));
     line(&format!("fs::list = {:?}", fs::list(256)));
@@ -487,7 +534,7 @@ fn probe_rmem() {
                 "rmem::write/read {}",
                 pass(rd.map(|v| v == [0xAA, 0xBB, 0xCC]).unwrap_or(false))
             ));
-            line(&format!("rmem::is_used = {}", rmem::is_used("probe")));
+            line(&format!("rmem::is_used = {:?}", rmem::is_used("probe")));
             line(&format!("rmem::erase = {:?}", rmem::erase("probe")));
         }
         Err(_) => line("rmem::write -> Err (SE absent or no capability) [ok]"),
@@ -510,11 +557,12 @@ fn probe_secure_element() {
     ));
     // Is a key with our name already stored?
     let used = secure_element::exists(ECC_KEY);
-    line(&format!("secure_element::exists({}) = {}", ECC_KEY, used));
-    if used {
-        // A key is already present (e.g. left by another plugin): do not touch
-        // it, just read the public part and stop.
-        line("secure_element: key present, skipping generate/sign/delete");
+    line(&format!("secure_element::exists({}) = {:?}", ECC_KEY, used));
+    if used != Ok(false) {
+        // A key is already present (e.g. left by another plugin) or its
+        // presence is unknown: do not touch it, just read the public part and
+        // stop.
+        line("secure_element: key present or unknown, skipping generate/sign/delete");
         line(&format!(
             "secure_element::pubkey = {:?}",
             secure_element::pubkey(ECC_KEY, secure_element::Curve::P256).map(|k| k.len())
@@ -527,7 +575,7 @@ fn probe_secure_element() {
             // Prove exists() flips to true for a present key (was false above
             // because the probe deletes the key at the end of every run).
             line(&format!(
-                "secure_element::exists after generate = {} (expect true)",
+                "secure_element::exists after generate = {:?} (expect Ok(true))",
                 secure_element::exists(ECC_KEY)
             ));
             line(&format!(
@@ -543,7 +591,7 @@ fn probe_secure_element() {
                 secure_element::delete(ECC_KEY)
             ));
             line(&format!(
-                "secure_element::exists after delete = {} (expect false)",
+                "secure_element::exists after delete = {:?} (expect Ok(false))",
                 secure_element::exists(ECC_KEY)
             ));
         }
@@ -596,8 +644,8 @@ fn probe_gpio() {
     ));
     line(&format!("gpio::pwm_stop = {:?}", gpio::pwm_stop(pin)));
     line(&format!("gpio::adc_read(4) = {:?}", gpio::adc_read(4)));
-    gpio::release(pin); // hand the pin back so other features can use it
-    line("gpio::release done");
+    // Hand the pin back so other features can use it.
+    line(&format!("gpio::release = {:?}", gpio::release(pin)));
 
     // Negative test: try to grab a hardware-reserved pin. GPIO 33 is an octal
     // PSRAM data line (SPIIO4); driving it corrupts the PSRAM bus and crashes
@@ -633,22 +681,50 @@ fn probe_i2c() {
     ));
 }
 
-// sao: the small EEPROM memory on an attached "Shitty Add-On" board. To avoid
-// corrupting someone's add-on, this probe reads the first bytes, writes test
-// bytes, then writes the originals back (a read-modify-restore round-trip).
+// sao: the small EEPROM memory on an attached "Shitty Add-On" board. The
+// firmware detects whether the EEPROM takes one or two address bytes; a read
+// past the one-byte address space shows which width it uses. The detection
+// compares the first bytes, so on an EEPROM whose first bytes are all equal
+// (a blank one, for example) the width is not settled and the probe does not
+// write. Otherwise it reads the original bytes, writes and verifies a test
+// pattern, writes the originals back and checks the whole window again.
 fn probe_sao() {
-    line("-- sao eeprom (read/modify/restore) --");
-    match sao::eeprom_read(0, 4) {
-        Ok(orig) => {
-            line(&format!("sao::eeprom_read = {:?}", orig));
-            let w = sao::eeprom_write(0, &[0xDE, 0xAD, 0xBE, 0xEF]);
-            line(&format!("sao::eeprom_write = {:?}", w));
-            if w.is_ok() {
-                let _ = sao::eeprom_write(0, &orig); // put the originals back
-                line("sao: restored original bytes");
-            }
+    line("-- sao eeprom (read/verify/restore) --");
+    let orig = match sao::eeprom_read(0, SAO_WINDOW_LEN) {
+        Ok(orig) => orig,
+        Err(e) => return line(&format!("sao::eeprom_read -> {:?} (no SAO) [ok]", e)),
+    };
+    line(&format!("sao::eeprom_read = {:02X?}", orig));
+    let width = match sao::eeprom_read(SAO_ONE_BYTE_SPACE, 1) {
+        Ok(_) => 2,
+        Err(Error::InvalidArg) => 1,
+        Err(e) => {
+            return line(&format!(
+                "sao: address width check -> {:?}, write test skipped",
+                e
+            ))
         }
-        Err(_) => line("sao::eeprom_read -> Err (no SAO or stub) [ok]"),
+    };
+    line(&format!("sao: address width = {} byte(s)", width));
+    if orig.iter().all(|&b| b == orig[0]) {
+        return line("sao: first bytes all equal, address width not settled, write test skipped");
+    }
+    let test =
+        sao::eeprom_write(0, &SAO_PATTERN).and_then(|()| sao::eeprom_read(0, SAO_PATTERN.len()));
+    line(&format!(
+        "sao::eeprom_write + read back = {:02X?} (match: {})",
+        test,
+        test.as_deref() == Ok(&SAO_PATTERN[..])
+    ));
+    // The originals go back after every write attempt, a failed one included.
+    let after = sao::eeprom_write(0, &orig[..SAO_PATTERN.len()])
+        .and_then(|()| sao::eeprom_read(0, SAO_WINDOW_LEN));
+    match after {
+        Ok(now) if now == orig => line("sao: original bytes restored [ok]"),
+        other => line(&format!(
+            "sao: RESTORE FAILED, first bytes now {:02X?}, were {:02X?}",
+            other, orig
+        )),
     }
 }
 
@@ -691,8 +767,10 @@ fn probe_ble() {
     ));
     line(&format!("ble::conn_handle = {}", ble::conn_handle()));
 
-    // Peripheral round-trip: register a throwaway service on the reserved slot
-    // (random 128-bit UUID, not a reserved one), then unregister it.
+    // Peripheral round-trip: register a throwaway service on the reserved slot,
+    // then unregister it. The host accepts only a service UUID the manifest
+    // lists in `ble_service_uuids`; the bytes are little-endian, so this one is
+    // "0ff0eedd-ccbb-aa99-8877-665544332211" there.
     let svc_uuid = [
         0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xF0,
         0x0F,
@@ -780,12 +858,23 @@ fn probe_canvas() {
     line("-- canvas (push, draw everything, widgets, then pop) --");
     // push(title, key_action_id, widget_action_id): the two ids are fired back
     // to plugin_on_action for key presses and widget changes.
-    canvas::push("Probe canvas", 4400, 4401);
-    let (w, h) = canvas::body_size(); // drawable area in pixels
-    line(&format!("canvas::body_size = {}x{}", w, h));
-    canvas::set_footer("canvas footer");
-    canvas::clear();
-    canvas::set_text_size(2);
+    let pushed = canvas::push("Probe canvas", 4400, 4401);
+    line(&format!("canvas::push = {:?}", pushed));
+    if pushed.is_err() {
+        return; // nothing shown, so nothing to draw on or pop
+    }
+    let size = canvas::body_size(); // drawable area in pixels
+    line(&format!("canvas::body_size = {:?}", size));
+    let (w, _) = size.unwrap_or((0, 0));
+    line(&format!(
+        "canvas::set_footer = {:?}",
+        canvas::set_footer("canvas footer")
+    ));
+    line(&format!("canvas::clear = {:?}", canvas::clear()));
+    line(&format!(
+        "canvas::set_text_size = {:?}",
+        canvas::set_text_size(2)
+    ));
     line(&format!(
         "canvas::set_font = {:?}",
         canvas::set_font(canvas::FONT_BOLD_9PT)
@@ -804,47 +893,112 @@ fn probe_canvas() {
             ]
         )
     ));
-    canvas::set_text_inverted(false);
+    line(&format!(
+        "canvas::set_text_inverted = {:?}",
+        canvas::set_text_inverted(false)
+    ));
     // Drawing primitives: text, aligned text, rectangles, lines, pixel, circle,
     // triangle, rounded rectangle, and a 1-bpp bitmap.
-    canvas::draw_text(0, 10, "probe");
-    canvas::draw_text_aligned(0, 24, w as i16, "centered", canvas::ALIGN_CENTER);
-    canvas::draw_rect(2, 40, 20, 12, false); // outline
-    canvas::draw_rect(26, 40, 20, 12, true); // filled
-    canvas::hline(0, 60, 80);
-    canvas::vline(0, 0, 60);
-    canvas::draw_pixel(54, 42);
-    canvas::draw_line(52, 54, 78, 40); // diagonal
-    canvas::draw_circle(96, 46, 8, false); // outline
-    canvas::draw_circle(120, 46, 8, true); // filled
-    canvas::draw_triangle(140, 54, 156, 38, 172, 54, false);
-    canvas::draw_round_rect(180, 38, 28, 16, 4, false);
+    line(&format!(
+        "canvas::draw_text = {:?}",
+        canvas::draw_text(0, 10, "probe")
+    ));
+    line(&format!(
+        "canvas::draw_text_aligned = {:?}",
+        canvas::draw_text_aligned(0, 24, w as i16, "centered", canvas::ALIGN_CENTER)
+    ));
+    line(&format!(
+        "canvas::draw_rect (outline) = {:?}",
+        canvas::draw_rect(2, 40, 20, 12, false)
+    ));
+    line(&format!(
+        "canvas::draw_rect (filled) = {:?}",
+        canvas::draw_rect(26, 40, 20, 12, true)
+    ));
+    line(&format!("canvas::hline = {:?}", canvas::hline(0, 60, 80)));
+    line(&format!("canvas::vline = {:?}", canvas::vline(0, 0, 60)));
+    line(&format!(
+        "canvas::draw_pixel = {:?}",
+        canvas::draw_pixel(54, 42)
+    ));
+    line(&format!(
+        "canvas::draw_line (diagonal) = {:?}",
+        canvas::draw_line(52, 54, 78, 40)
+    ));
+    line(&format!(
+        "canvas::draw_circle (outline) = {:?}",
+        canvas::draw_circle(96, 46, 8, false)
+    ));
+    line(&format!(
+        "canvas::draw_circle (filled) = {:?}",
+        canvas::draw_circle(120, 46, 8, true)
+    ));
+    line(&format!(
+        "canvas::draw_triangle = {:?}",
+        canvas::draw_triangle(140, 54, 156, 38, 172, 54, false)
+    ));
+    line(&format!(
+        "canvas::draw_round_rect = {:?}",
+        canvas::draw_round_rect(180, 38, 28, 16, 4, false)
+    ));
     // 8x8 checkerboard bitmap (1 bpp, MSB first, one byte per row).
     let checker: [u8; 8] = [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55];
-    canvas::draw_bitmap(214, 38, 8, 8, &checker);
+    line(&format!(
+        "canvas::draw_bitmap = {:?}",
+        canvas::draw_bitmap(214, 38, 8, 8, &checker)
+    ));
     line("canvas: draw primitives done");
     // Add interactive widgets, each with a unique id you choose.
-    canvas::add_slider(1, 0, 100, 50, 5); // id 1: min, max, initial, step
-    canvas::add_text(2, 16, Some("hi")); // id 2: max length, initial text
-    canvas::add_button(3); // id 3
-    canvas::set_value(1, 42); // change the slider from code
+    // id 1: min, max, initial, step
+    line(&format!(
+        "canvas::add_slider(1) = {:?}",
+        canvas::add_slider(1, 0, 100, 50, 5)
+    ));
+    // id 2: max length, initial text
+    line(&format!(
+        "canvas::add_text(2) = {:?}",
+        canvas::add_text(2, 16, Some("hi"))
+    ));
+    line(&format!(
+        "canvas::add_button(3) = {:?}",
+        canvas::add_button(3)
+    ));
+    // Change the slider from code.
+    line(&format!(
+        "canvas::set_value(1) = {:?}",
+        canvas::set_value(1, 42)
+    ));
     line(&format!(
         "canvas::get_value(1) = {:?}",
         canvas::get_value(1)
     ));
-    canvas::set_text(2, "edited"); // change the text field from code
+    // Change the text field from code.
+    line(&format!(
+        "canvas::set_text(2) = {:?}",
+        canvas::set_text(2, "edited")
+    ));
     line(&format!(
         "canvas::get_text(2) = {:?}",
         canvas::get_text(2, 16)
     ));
-    canvas::set_focus(1); // send key input to the slider
-    line(&format!("canvas::get_focus = {}", canvas::get_focus()));
-    canvas::set_key_repeat(400, 120);
-    canvas::remove_widget(3);
-    canvas::commit(false); // false = fast partial refresh; show what we drew
+    // Send key input to the slider.
+    line(&format!(
+        "canvas::set_focus(1) = {:?}",
+        canvas::set_focus(1)
+    ));
+    line(&format!("canvas::get_focus = {:?}", canvas::get_focus()));
+    line(&format!(
+        "canvas::set_key_repeat = {:?}",
+        canvas::set_key_repeat(400, 120)
+    ));
+    line(&format!(
+        "canvas::remove_widget(3) = {:?}",
+        canvas::remove_widget(3)
+    ));
+    // false = fast partial refresh; show what we drew
+    line(&format!("canvas::commit = {:?}", canvas::commit(false)));
     line("canvas: widgets + commit done");
-    ui::pop(); // close the canvas view
-    line("canvas::pop done");
+    line(&format!("ui::pop (canvas) = {:?}", ui::pop())); // close the canvas view
 }
 
 // pixel_strip: drive an addressable LED strip (WS2812 and similar). Flow:
@@ -875,7 +1029,11 @@ fn probe_pixel_strip() {
                 pixel_strip::refresh()
             ));
             line(&format!("pixel_strip::clear = {:?}", pixel_strip::clear()));
-            let _ = pixel_strip::refresh(); // push the cleared buffer (LED off)
+            // Push the cleared buffer (LED off).
+            line(&format!(
+                "pixel_strip::refresh (cleared) = {:?}",
+                pixel_strip::refresh()
+            ));
             line(&format!(
                 "pixel_strip::deinit = {:?}",
                 pixel_strip::deinit()
@@ -904,14 +1062,19 @@ fn probe_event() {
     match event::subscribe(event::KEY_PRESSED, 4242) {
         Ok(id) => {
             line(&format!("event::subscribe = {}", id));
-            event::unsubscribe(id); // `id` is the handle returned by subscribe
-            line("event::unsubscribe done");
+            // `id` is the handle returned by subscribe.
+            line(&format!(
+                "event::unsubscribe = {:?}",
+                event::unsubscribe(id)
+            ));
         }
         Err(e) => line(&format!("event::subscribe -> {:?}", e)),
     }
     // Plugins can also broadcast their own events to other plugins/modules.
-    event::publish_module_event(1, 0);
-    line("event::publish_module_event done");
+    line(&format!(
+        "event::publish_module_event = {:?}",
+        event::publish_module_event(1, 0)
+    ));
 }
 
 // lockscreen: add one quick-action entry to the lock-screen menu. When the user
@@ -922,9 +1085,11 @@ fn probe_lockscreen() {
         "lockscreen::register = {:?}",
         lockscreen::register("running", 4243)
     ));
-    lockscreen::unregister();
-    line("lockscreen::unregister done");
-    // lockscreen::alert (persistent Y/N over the lock screen) is exercised
+    line(&format!(
+        "lockscreen::unregister = {:?}",
+        lockscreen::unregister()
+    ));
+    // lockscreen::alert (persistent Y/N while the badge is unlocked) is exercised
     // after the probe finishes, in plugin_on_tick -> PHASE_ALERT, so it does not
     // get clobbered by the other modal pushes below.
     line("lockscreen::alert deferred to end of probe");
@@ -954,12 +1119,15 @@ fn probe_i18n() {
 }
 
 // cmd: read a command someone sent to this plugin over serial
-// (`PLUGIN CMD <id> <args>`). Normally you call `consume` inside the optional
-// `plugin_on_cmd` export; here there is no pending command, so it returns None.
+// (`PLUGIN CMD <id> <args>`) and answer it. Normally you call `consume` and
+// `reply` inside the optional `plugin_on_cmd` export (see `plugin_on_cmd`
+// above); here no command is being dispatched.
 fn probe_cmd() {
     line("-- cmd (plugin command channel) --");
-    // No host-pushed command pending in this context -> None.
+    // Read outside plugin_on_cmd is refused -> Err(Busy).
     line(&format!("cmd::consume = {:?}", cmd::consume(64)));
+    // A reply outside plugin_on_cmd is refused -> Err(Busy).
+    line(&format!("cmd::reply = {:?}", cmd::reply("probe")));
 }
 
 // http: fetch data from the internet. Needs WiFi, so the probe skips the live
@@ -1077,11 +1245,11 @@ fn probe_feature() {
         feature::register_provider("probe_echo", 4500)
     ));
     line(&format!(
-        "feature::feature_available(probe_echo) = {}",
+        "feature::feature_available(probe_echo) = {:?}",
         feature::feature_available("probe_echo")
     ));
     line(&format!(
-        "feature::feature_available(no_such_feature) = {}",
+        "feature::feature_available(no_such_feature) = {:?}",
         feature::feature_available("no_such_feature_xyz")
     ));
     // Self-calls are refused (InvalidArg) - a provider cannot be its own caller.
@@ -1090,8 +1258,8 @@ fn probe_feature() {
         feature::use_ext_feature("probe_echo", b"ping", 0)
     ));
     line(&format!(
-        "feature::consume_job (none pending) = {}",
-        feature::consume_job(64).is_some()
+        "feature::consume_job (none pending) = {:?}",
+        feature::consume_job(64).map(|job| job.is_some())
     ));
     line(&format!(
         "feature::report_result (no job) -> {:?} [refusal expected]",
@@ -1103,10 +1271,13 @@ fn probe_feature() {
 // add -> update -> delete round-trip so nothing persists.
 fn probe_vcard() {
     line("-- vcard (read + add/update/delete round-trip) --");
-    line(&format!("vcard::own = {:?}", vcard::own().map(|v| v.len())));
+    line(&format!(
+        "vcard::own = {:?}",
+        vcard::own().map(|v| v.map(|card| card.len()))
+    ));
     let count = vcard::received_count();
-    line(&format!("vcard::received_count = {}", count));
-    if count > 0 {
+    line(&format!("vcard::received_count = {:?}", count));
+    if matches!(count, Ok(n) if n > 0) {
         line(&format!(
             "vcard::received_display(0) = {:?}",
             vcard::received_display(0)
@@ -1120,16 +1291,8 @@ fn probe_vcard() {
     match vcard::received_add(probe_card) {
         Ok(()) => {
             // The store re-sorts on writes: find our card again by display name.
-            let n = vcard::received_count();
-            let mut idx = None;
-            for i in 0..n {
-                if vcard::received_display(i).as_deref() == Some("SDK Probe") {
-                    idx = Some(i);
-                    break;
-                }
-            }
-            match idx {
-                Some(i) => {
+            match find_probe_card() {
+                Ok(Some(i)) => {
                     let updated =
                         "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:SDK Probe\r\nORG:Probe\r\nEND:VCARD\r\n";
                     line(&format!(
@@ -1137,21 +1300,16 @@ fn probe_vcard() {
                         vcard::received_update(i, updated)
                     ));
                     // Re-locate after the update re-sort, then clean up.
-                    let mut del = None;
-                    for j in 0..vcard::received_count() {
-                        if vcard::received_display(j).as_deref() == Some("SDK Probe") {
-                            del = Some(j);
-                            break;
-                        }
-                    }
-                    if let Some(j) = del {
-                        line(&format!(
+                    match find_probe_card() {
+                        Ok(Some(j)) => line(&format!(
                             "vcard::received_delete = {:?}",
                             vcard::received_delete(j)
-                        ));
+                        )),
+                        other => line(&format!("vcard: probe card after update = {:?}", other)),
                     }
                 }
-                None => line("vcard: probe card not found after add (unexpected)"),
+                Ok(None) => line("vcard: probe card not found after add (unexpected)"),
+                Err(e) => line(&format!("vcard: locating probe card -> {:?}", e)),
             }
         }
         Err(e) => line(&format!(
@@ -1159,6 +1317,16 @@ fn probe_vcard() {
             e
         )),
     }
+}
+
+/// Index of the probe's own card in the received store, if present.
+fn find_probe_card() -> cdc_badge_plugin::Result<Option<u16>> {
+    for i in 0..vcard::received_count()? {
+        if vcard::received_display(i).as_deref() == Ok("SDK Probe") {
+            return Ok(Some(i));
+        }
+    }
+    Ok(None)
 }
 
 // qr: pure compute - measure then render a small code and sanity-check the
@@ -1296,8 +1464,8 @@ fn probe_net() {
         net::listen(8080, 9000)
     ));
     line(&format!(
-        "net::accept pending = {}",
-        net::accept().is_some()
+        "net::accept pending = {:?}",
+        net::accept().map(|stream| stream.is_some())
     ));
     line(&format!("net::close(8080) = {:?}", net::close(8080)));
 }
@@ -1326,94 +1494,121 @@ fn probe_ui() {
     // dismissed. The last argument of push_confirm is the action id fired with
     // idx=1 (yes) or idx=0 (no).
     // Transient / modal pushes.
-    ui::push_toast("probe toast", ui::UI_ICON_INFO, 300);
-    line("ui::push_toast done");
-    ui::push_message("probe message", ui::UI_ICON_INFO, 300);
-    line("ui::push_message done");
-    ui::push_info("Probe", "info body");
-    ui::pop();
-    line("ui::push_info + pop done");
-    ui::push_confirm("confirm?", ui::UI_ICON_INFO, 4300);
-    ui::pop();
-    line("ui::push_confirm + pop done");
+    line(&format!(
+        "ui::push_toast = {:?}",
+        ui::push_toast("probe toast", ui::UI_ICON_INFO, 300)
+    ));
+    // The message replaces the toast and stays on screen for at least a
+    // second. `ui::pop()` closes the plugin's modal before its view, so it is
+    // closed here; otherwise the next pop below would take it instead of its
+    // view.
+    push_and_pop(
+        "ui::push_message",
+        ui::push_message("probe message", ui::UI_ICON_INFO, 300),
+    );
+    push_and_pop("ui::push_info", ui::push_info("Probe", "info body"));
+    push_and_pop(
+        "ui::push_confirm",
+        ui::push_confirm("confirm?", ui::UI_ICON_INFO, 4300),
+    );
 
     // A scrollable list is built with a builder: set the title, the actions for
     // select/menu, add items (label, your id, icon), then push().
     // List view + list mutators.
-    ui::ListBuilder::new("Probe list")
+    let list = ui::ListBuilder::new("Probe list")
         .on_select(4301)
         .on_menu(4302)
         .item("Item A", 1, ui::UI_ICON_BULLET)
         .item("Item B", 2, ui::UI_ICON_BULLET)
         .push();
-    // The list can then be edited in place without rebuilding the whole thing.
-    ui::set_footer("footer hint");
-    ui::set_list_empty("empty text");
-    ui::update_list_item(0, "Item A*", 1, ui::UI_ICON_CIRCLE);
-    ui::insert_list_item(1, "Item Ins", 3, ui::UI_ICON_BULLET);
-    ui::remove_list_item(2);
-    line("ui::ListBuilder + set_footer/set_list_empty/update/insert/remove_list_item done");
-    // `replace` swaps the current list for a new one in place (the common
-    // "refresh after an action" pattern) instead of stacking another view.
-    ui::ListBuilder::new("Probe list 2")
-        .on_select(4301)
-        .item("X", 9, ui::UI_ICON_BULLET)
-        .replace();
-    line("ui::ListBuilder::replace done");
-    ui::pop();
-    line("ui::pop (list) done");
+    line(&format!("ui::ListBuilder::push = {:?}", list));
+    if list.is_ok() {
+        // The list can then be edited in place without rebuilding the whole thing.
+        line(&format!(
+            "ui::set_footer = {:?}",
+            ui::set_footer("footer hint")
+        ));
+        line(&format!(
+            "ui::set_list_empty = {:?}",
+            ui::set_list_empty("empty text")
+        ));
+        line(&format!(
+            "ui::update_list_item = {:?}",
+            ui::update_list_item(0, "Item A*", 1, ui::UI_ICON_CIRCLE)
+        ));
+        line(&format!(
+            "ui::insert_list_item = {:?}",
+            ui::insert_list_item(1, "Item Ins", 3, ui::UI_ICON_BULLET)
+        ));
+        line(&format!(
+            "ui::remove_list_item = {:?}",
+            ui::remove_list_item(2)
+        ));
+        // `replace` swaps the current list for a new one in place (the common
+        // "refresh after an action" pattern) instead of stacking another view.
+        line(&format!(
+            "ui::ListBuilder::replace = {:?}",
+            ui::ListBuilder::new("Probe list 2")
+                .on_select(4301)
+                .item("X", 9, ui::UI_ICON_BULLET)
+                .replace()
+        ));
+        line(&format!("ui::pop (list) = {:?}", ui::pop()));
+    }
 
     // A context menu is a small popup, built the same way as a list.
     // Context menu.
-    ui::ContextMenuBuilder::new("Ctx")
-        .on_select(4303)
-        .item("C1", 1, ui::UI_ICON_BULLET)
-        .push();
-    ui::pop();
-    line("ui::ContextMenuBuilder + pop done");
+    push_and_pop(
+        "ui::ContextMenuBuilder::push",
+        ui::ContextMenuBuilder::new("Ctx")
+            .on_select(4303)
+            .item("C1", 1, ui::UI_ICON_BULLET)
+            .push(),
+    );
 
     // A slider asks for a number; read it later via consume_input_int.
     // Slider.
-    ui::SliderBuilder::new("Slider")
-        .range(0, 100)
-        .initial(50)
-        .step(5)
-        .unit("%")
-        .on_save(4304)
-        .push();
-    ui::pop();
-    line("ui::SliderBuilder + pop done");
+    push_and_pop(
+        "ui::SliderBuilder::push",
+        ui::SliderBuilder::new("Slider")
+            .range(0, 100)
+            .initial(50)
+            .step(5)
+            .unit("%")
+            .on_save(4304)
+            .push(),
+    );
 
     // Color picker.
-    ui::push_color_picker(10, 20, 30, 4305);
-    ui::pop();
-    line("ui::push_color_picker + pop done");
+    push_and_pop(
+        "ui::push_color_picker",
+        ui::push_color_picker(10, 20, 30, 4305),
+    );
 
     // Text entry: T9 for normal text, password for masked input. Read the
     // result later via consume_input_text.
     // Text inputs.
-    ui::push_t9_input("T9", Some("hi"), 16, 4306);
-    ui::pop();
-    line("ui::push_t9_input + pop done");
-    ui::push_password("PW", None, 16, 4307);
-    ui::pop();
-    line("ui::push_password + pop done");
+    push_and_pop(
+        "ui::push_t9_input",
+        ui::push_t9_input("T9", Some("hi"), 16, 4306),
+    );
+    push_and_pop("ui::push_password", ui::push_password("PW", None, 16, 4307));
 
     // Specialised pickers for a date, a time, and a numeric PIN.
     // Date / time / PIN entry.
-    ui::push_date("Date", 30, 5, 2026, 4308);
-    ui::pop();
-    line("ui::push_date + pop done");
-    ui::push_time("Time", 12, 34, 4309);
-    ui::pop();
-    line("ui::push_time + pop done");
-    ui::push_pin_entry("PIN", 6, 3, 4310);
-    ui::pop();
-    line("ui::push_pin_entry + pop done");
+    push_and_pop("ui::push_date", ui::push_date("Date", 30, 5, 2026, 4308));
+    push_and_pop("ui::push_time", ui::push_time("Time", 12, 34, 4309));
+    push_and_pop("ui::push_pin_entry", ui::push_pin_entry("PIN", 6, 3, 4310));
+    // After a confirm the PIN view waits for the plugin's verdict. The view
+    // above was popped unconfirmed, so nothing waits: Err(NotFound).
+    line(&format!(
+        "ui::pin_entry_result = {:?}",
+        ui::pin_entry_result(false)
+    ));
 
     // These read the value the user confirmed in the views above. Here nothing
-    // is pending (we popped everything), so both return None.
-    // Input consumers (no pending input -> None).
+    // is pending (we popped everything), so both return Ok(None).
+    // Input consumers (no pending input -> Ok(None)).
     line(&format!(
         "ui::consume_input_int = {:?}",
         ui::consume_input_int()
@@ -1435,14 +1630,102 @@ fn probe_ui() {
         "ui::release_exclusive = {:?}",
         ui::release_exclusive()
     ));
-    ui::set_inactivity(600_000, 4311);
-    line("ui::set_inactivity done");
-    ui::wink(1, 60);
-    line("ui::wink done");
-    ui::repaint();
-    line("ui::repaint done");
+    line(&format!(
+        "ui::set_inactivity = {:?}",
+        ui::set_inactivity(600_000, 4311)
+    ));
+    line(&format!("ui::wink = {:?}", ui::wink(1, 60)));
+    line(&format!("ui::repaint = {:?}", ui::repaint()));
 
     // Return to the plugin's root view.
-    ui::pop_to_plugin();
-    line("ui::pop_to_plugin done");
+    line(&format!("ui::pop_to_plugin = {:?}", ui::pop_to_plugin()));
+}
+
+/// Test helper: log the outcome of a view push and pop the view again only
+/// when the push showed it, so a failed push never pops a foreign view.
+fn push_and_pop(name: &str, pushed: cdc_badge_plugin::Result<()>) {
+    line(&format!("{} = {:?}", name, pushed));
+    if pushed.is_ok() {
+        line(&format!("ui::pop = {:?}", ui::pop()));
+    }
+}
+
+/// Host test of the SAO probe against a stub EEPROM behind the host API.
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use core::cell::{Cell, RefCell};
+    use core::ffi::{c_char, c_int};
+    use std::vec::Vec;
+
+    /// Bytes of the stub EEPROMs: the one-byte part holds 256, the other more.
+    const ONE_BYTE_SIZE: usize = 0x100;
+    const TWO_BYTE_SIZE: usize = 0x1000;
+
+    std::thread_local! {
+        /// Content of the stub EEPROM.
+        static EEPROM: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        /// `host_sao_eeprom_write` calls.
+        static WRITES: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// `HOST_ERR_INVALID_ARG` past the address space, as the host reports it.
+    fn access(offset: u16, len: usize, op: impl FnOnce(&mut [u8])) -> c_int {
+        EEPROM.with_borrow_mut(|mem| {
+            let start = usize::from(offset);
+            match mem.get_mut(start..start + len) {
+                Some(range) => {
+                    op(range);
+                    cdc_badge_plugin::ffi::HOST_OK
+                }
+                None => cdc_badge_plugin::ffi::HOST_ERR_INVALID_ARG,
+            }
+        })
+    }
+
+    #[no_mangle]
+    extern "C" fn host_log(_level: u8, _tag: *const c_char, _msg: *const c_char) {}
+
+    #[no_mangle]
+    extern "C" fn host_sao_eeprom_read(offset: u16, buf: *mut u8, len: usize) -> c_int {
+        access(offset, len, |range| unsafe {
+            core::ptr::copy_nonoverlapping(range.as_ptr(), buf, len)
+        })
+    }
+
+    #[no_mangle]
+    extern "C" fn host_sao_eeprom_write(offset: u16, buf: *const u8, len: usize) -> c_int {
+        WRITES.set(WRITES.get() + 1);
+        access(offset, len, |range| unsafe {
+            core::ptr::copy_nonoverlapping(buf, range.as_mut_ptr(), len)
+        })
+    }
+
+    /// Run the probe on an EEPROM of `size` bytes holding `content`; return
+    /// the content afterwards and the number of writes.
+    fn probe(size: usize, content: impl Fn(usize) -> u8) -> (Vec<u8>, Vec<u8>, u32) {
+        let before: Vec<u8> = (0..size).map(content).collect();
+        EEPROM.set(before.clone());
+        WRITES.set(0);
+        probe_sao();
+        (before, EEPROM.take(), WRITES.get())
+    }
+
+    #[test]
+    fn the_sao_probe_leaves_the_eeprom_as_it_found_it() {
+        for size in [ONE_BYTE_SIZE, TWO_BYTE_SIZE] {
+            let (before, after, writes) = probe(size, |i| i as u8);
+            assert_eq!(after, before, "{size} bytes");
+            assert!(writes > 0, "{size} bytes");
+        }
+    }
+
+    #[test]
+    fn the_sao_probe_does_not_write_a_blank_eeprom() {
+        let (before, after, writes) = probe(ONE_BYTE_SIZE, |_| 0xFF);
+        assert_eq!(after, before);
+        assert_eq!(writes, 0);
+    }
 }

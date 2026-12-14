@@ -1,0 +1,422 @@
+//! Host tests of the wrapper contracts, against stubs of the host functions.
+//!
+//! Each stub reads its behaviour from thread-local state, so tests running in
+//! parallel threads do not interfere.
+
+extern crate std;
+
+use crate::{canvas, ffi, http, i18n, nvs, random, ui, Error};
+use core::cell::{Cell, RefCell};
+use core::ffi::{c_char, c_int, CStr};
+use std::string::String;
+use std::vec::Vec;
+
+std::thread_local! {
+    /// `host_nvs_get_blob`: bytes it writes and the code it returns.
+    static BLOB: RefCell<(Vec<u8>, c_int)> = const { RefCell::new((Vec::new(), 0)) };
+    /// `host_ui_push_t9_input` / `host_ui_push_list` calls.
+    static UI_CALLS: Cell<u32> = const { Cell::new(0) };
+    /// Labels and item ids of the last `host_ui_push_list`.
+    static LIST_ITEMS: RefCell<Vec<(String, u32)>> = const { RefCell::new(Vec::new()) };
+    /// `initial` text `host_ui_push_t9_input` received; `None` for a null pointer.
+    static T9_INITIAL: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// `host_random_strict` result and the largest length it was asked for.
+    static STRICT_RC: Cell<c_int> = const { Cell::new(0) };
+    static STRICT_MAX_LEN: Cell<usize> = const { Cell::new(0) };
+    /// Bytes `host_random` and `host_random_strict` fill with.
+    static FILL_BYTE: Cell<u8> = const { Cell::new(0) };
+    /// `host_i18n_tr_key` calls.
+    static I18N_CALLS: Cell<u32> = const { Cell::new(0) };
+    /// Response body `host_http_read_chunk` hands out, consumed from the front.
+    static HTTP_BODY: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    /// `host_http_set_header` calls.
+    static HEADER_CALLS: Cell<u32> = const { Cell::new(0) };
+    /// Arguments of the last `host_frames_set` (len, width, height, count)
+    /// and the number of calls.
+    static FRAMES_SET: Cell<(u32, u32, u32, u32)> = const { Cell::new((0, 0, 0, 0)) };
+    static FRAMES_SET_CALLS: Cell<u32> = const { Cell::new(0) };
+    /// Arguments of the last `host_frames_play`.
+    static FRAMES_PLAY: Cell<(u32, u32, bool, u32, i32, i32, u32)> =
+        const { Cell::new((0, 0, false, 0, 0, 0, 0)) };
+    /// What `host_frames_state` returns.
+    static FRAMES_STATE: Cell<c_int> = const { Cell::new(0) };
+}
+
+const STRICT_BYTE: u8 = 0x5A;
+const WEAK_BYTE: u8 = 0xA5;
+const LONG_TEXT_LEN: usize = 300;
+
+#[no_mangle]
+extern "C" fn host_nvs_get_blob(_key: *const c_char, buf: *mut u8, buf_size: usize) -> c_int {
+    BLOB.with_borrow(|(bytes, rc)| {
+        let n = bytes.len().min(buf_size);
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, n) };
+        *rc
+    })
+}
+
+#[no_mangle]
+extern "C" fn host_ui_push_t9_input(
+    _title: *const c_char,
+    initial: *const c_char,
+    _max_len: u16,
+    _action_id: u32,
+) -> c_int {
+    UI_CALLS.set(UI_CALLS.get() + 1);
+    let text = (!initial.is_null()).then(|| {
+        unsafe { CStr::from_ptr(initial) }
+            .to_string_lossy()
+            .into_owned()
+    });
+    T9_INITIAL.set(text);
+    ffi::HOST_OK
+}
+
+#[no_mangle]
+extern "C" fn host_ui_push_list(
+    _title: *const c_char,
+    items: *const ffi::UiItem,
+    count: u16,
+    _select_action_id: u32,
+    _menu_action_id: u32,
+) -> c_int {
+    UI_CALLS.set(UI_CALLS.get() + 1);
+    let items = unsafe { core::slice::from_raw_parts(items, usize::from(count)) };
+    let seen = items
+        .iter()
+        .map(|i| {
+            let label = unsafe { CStr::from_ptr(i.label) };
+            (label.to_string_lossy().into_owned(), i.item_id)
+        })
+        .collect();
+    LIST_ITEMS.set(seen);
+    ffi::HOST_OK
+}
+
+#[no_mangle]
+extern "C" fn host_random(buf: *mut u8, len: usize) -> c_int {
+    unsafe { core::ptr::write_bytes(buf, WEAK_BYTE, len) };
+    ffi::HOST_OK
+}
+
+#[no_mangle]
+extern "C" fn host_random_strict(buf: *mut u8, len: usize) -> c_int {
+    STRICT_MAX_LEN.set(STRICT_MAX_LEN.get().max(len));
+    if len > usize::from(u16::MAX) {
+        return ffi::HOST_ERR_INVALID_ARG;
+    }
+    let rc = STRICT_RC.get();
+    if rc == ffi::HOST_OK {
+        unsafe { core::ptr::write_bytes(buf, FILL_BYTE.get(), len) };
+    }
+    rc
+}
+
+/// Knows `known` (a short text) and `long` (a text longer than the first
+/// lookup buffer); returns `""` for anything else, as the host does.
+#[no_mangle]
+extern "C" fn host_i18n_tr_key(key: *const c_char, out: *mut c_char, out_cap: u32) -> c_int {
+    I18N_CALLS.set(I18N_CALLS.get() + 1);
+    let text = match unsafe { CStr::from_ptr(key) }.to_bytes() {
+        b"test_known" => String::from("Hallo"),
+        b"test_long" => "x".repeat(LONG_TEXT_LEN),
+        _ => String::new(),
+    };
+    let n = text.len().min(out_cap as usize - 1);
+    unsafe {
+        core::ptr::copy_nonoverlapping(text.as_ptr(), out.cast(), n);
+        *out.add(n) = 0;
+    }
+    n as c_int
+}
+
+/// Knows no meta field.
+#[no_mangle]
+extern "C" fn host_i18n_tr_meta(_field: *const c_char, out: *mut c_char, _out_cap: u32) -> c_int {
+    unsafe { *out = 0 };
+    0
+}
+
+/// Knows no core key.
+#[no_mangle]
+extern "C" fn host_i18n_tr_core(_key: *const c_char, out: *mut c_char, _out_cap: u32) -> c_int {
+    unsafe { *out = 0 };
+    0
+}
+
+const HTTP_HANDLE: c_int = 1;
+
+#[no_mangle]
+extern "C" fn host_http_open(_method: u8, _url: *const c_char, _timeout_ms: u32) -> c_int {
+    HTTP_HANDLE
+}
+
+#[no_mangle]
+extern "C" fn host_http_content_length(_handle: c_int) -> usize {
+    0
+}
+
+#[no_mangle]
+extern "C" fn host_http_read_chunk(_handle: c_int, buf: *mut u8, buf_size: usize) -> c_int {
+    HTTP_BODY.with_borrow_mut(|body| {
+        let n = body.len().min(buf_size);
+        unsafe { core::ptr::copy_nonoverlapping(body.as_ptr(), buf, n) };
+        body.drain(..n);
+        n as c_int
+    })
+}
+
+#[no_mangle]
+extern "C" fn host_http_close(_handle: c_int) -> c_int {
+    ffi::HOST_OK
+}
+
+#[no_mangle]
+extern "C" fn host_http_set_header(
+    _handle: c_int,
+    _key: *const c_char,
+    _value: *const c_char,
+) -> c_int {
+    HEADER_CALLS.set(HEADER_CALLS.get() + 1);
+    ffi::HOST_OK
+}
+
+#[no_mangle]
+extern "C" fn host_frames_set(
+    _bitmaps: *const u8,
+    len: u32,
+    width: u32,
+    height: u32,
+    count: u32,
+) -> c_int {
+    FRAMES_SET_CALLS.set(FRAMES_SET_CALLS.get() + 1);
+    FRAMES_SET.set((len, width, height, count));
+    ffi::HOST_OK
+}
+
+#[no_mangle]
+extern "C" fn host_frames_play(
+    first: u32,
+    length: u32,
+    backward: bool,
+    frame_ms: u32,
+    x: i32,
+    y: i32,
+    final_refresh: u32,
+) -> c_int {
+    FRAMES_PLAY.set((first, length, backward, frame_ms, x, y, final_refresh));
+    ffi::HOST_OK
+}
+
+#[no_mangle]
+extern "C" fn host_frames_state() -> c_int {
+    FRAMES_STATE.get()
+}
+
+/// The body of a GET whose response is `body`, read with `max`.
+fn http_text(body: &[u8], max: usize) -> crate::Result<String> {
+    HTTP_BODY.set(body.to_vec());
+    http::Request::open(http::GET, "http://t/", 0)?.read_to_string_max(max)
+}
+
+fn set_blob(bytes: &[u8], rc: c_int) {
+    BLOB.set((bytes.to_vec(), rc));
+}
+
+#[test]
+fn nvs_missing_key_is_none_and_read_errors_stay_errors() {
+    set_blob(&[], ffi::HOST_ERR_NOT_FOUND);
+    assert_eq!(nvs::get_blob("k", 16), Ok(None));
+    set_blob(&[], ffi::HOST_ERR_NO_MEMORY);
+    assert_eq!(nvs::get_blob("k", 16), Err(Error::NoMemory));
+    set_blob(&[], ffi::HOST_ERR_GENERIC);
+    assert_eq!(nvs::get_blob("k", 16), Err(Error::Generic));
+}
+
+#[test]
+fn read_never_returns_bytes_the_host_did_not_write() {
+    // The host writes 4 bytes but reports far more than the buffer holds.
+    set_blob(&[1, 2, 3, 4], 1000);
+    let got = nvs::get_blob("k", 8).unwrap().unwrap();
+    assert_eq!(got, [1, 2, 3, 4, 0, 0, 0, 0]);
+}
+
+#[test]
+fn absent_initial_text_reaches_the_host_as_empty_string() {
+    ui::push_t9_input("t", None, 8, 1).unwrap();
+    assert_eq!(T9_INITIAL.take().as_deref(), Some(""));
+    ui::push_t9_input("t", Some("abc"), 8, 1).unwrap();
+    assert_eq!(T9_INITIAL.take().as_deref(), Some("abc"));
+}
+
+#[test]
+fn text_with_nul_is_rejected_before_the_host_call() {
+    UI_CALLS.set(0);
+    assert_eq!(
+        ui::push_t9_input("a\0b", None, 8, 1),
+        Err(Error::InvalidArg)
+    );
+    let list = ui::ListBuilder::new("t\0u").item("ok", 0, 0);
+    assert_eq!(list.push(), Err(Error::InvalidArg));
+    assert_eq!(UI_CALLS.get(), 0);
+}
+
+#[test]
+fn list_label_with_nul_is_cut_and_keeps_its_row() {
+    ui::ListBuilder::new("t")
+        .item("a", 0, 0)
+        .item("x\0y", 7, 0)
+        .item("b", 2, 0)
+        .push()
+        .unwrap();
+    let expected = std::vec![
+        (String::from("a"), 0),
+        (String::from("x"), 7),
+        (String::from("b"), 2)
+    ];
+    assert_eq!(LIST_ITEMS.take(), expected);
+}
+
+#[test]
+fn random_fill_prefers_the_secure_element_in_chunks() {
+    STRICT_RC.set(ffi::HOST_OK);
+    STRICT_MAX_LEN.set(0);
+    FILL_BYTE.set(STRICT_BYTE);
+    let mut buf = std::vec![0u8; 70_000];
+    random::fill(&mut buf).unwrap();
+    assert!(buf.iter().all(|&b| b == STRICT_BYTE));
+    assert_eq!(STRICT_MAX_LEN.get(), usize::from(u16::MAX));
+}
+
+#[test]
+fn random_fill_falls_back_when_the_secure_element_fails() {
+    STRICT_RC.set(ffi::HOST_ERR_NOT_SUPPORTED);
+    let mut buf = [0u8; 32];
+    random::fill(&mut buf).unwrap();
+    assert!(buf.iter().all(|&b| b == WEAK_BYTE));
+    assert_eq!(random::fill_strict(&mut buf), Err(Error::NotSupported));
+}
+
+#[test]
+fn i18n_caches_known_keys_only_and_keeps_long_texts_whole() {
+    I18N_CALLS.set(0);
+    assert_eq!(i18n::tr_key("test_known"), "Hallo");
+    assert_eq!(i18n::tr_key("test_known"), "Hallo");
+    assert_eq!(I18N_CALLS.get(), 1);
+
+    I18N_CALLS.set(0);
+    assert_eq!(i18n::tr_key("test_unknown"), "");
+    assert_eq!(i18n::tr_key("test_unknown"), "");
+    assert_eq!(I18N_CALLS.get(), 2);
+
+    assert_eq!(i18n::tr_key("test_long").len(), LONG_TEXT_LEN);
+}
+
+#[test]
+fn capped_http_body_ends_at_the_last_whole_character() {
+    // "aä" is 61 C3 A4: a cap of 2 bytes falls inside the "ä".
+    assert_eq!(http_text("aäb".as_bytes(), 2).as_deref(), Ok("a"));
+    assert_eq!(http_text("aäb".as_bytes(), 3).as_deref(), Ok("aä"));
+    assert_eq!(http_text("aäb".as_bytes(), 64).as_deref(), Ok("aäb"));
+    // A byte that is not UTF-8 stays an error, also right before the cap.
+    assert_eq!(http_text(&[b'a', 0xFF, b'b'], 64), Err(Error::Generic));
+    assert_eq!(http_text(&[b'a', 0xFF], 2), Err(Error::Generic));
+}
+
+#[test]
+fn error_codes_round_trip() {
+    let all = [
+        Error::Generic,
+        Error::InvalidArg,
+        Error::NoCapability,
+        Error::NotFound,
+        Error::Timeout,
+        Error::NoMemory,
+        Error::Busy,
+        Error::NotSupported,
+        Error::RmemFull,
+        Error::Other(-1000),
+    ];
+    for e in all {
+        assert_eq!(Error::from_code(e.code()), e);
+    }
+    assert_eq!(Error::from_code(ffi::HOST_OK), Error::Generic);
+}
+
+#[test]
+fn name_lists_skip_empty_and_zero_filled_entries() {
+    let list = b"a\n\0\0\n\0bc\n\nd\n";
+    assert_eq!(crate::split_names(list), ["a", "bc", "d"]);
+}
+
+#[test]
+fn http_header_with_line_break_or_colon_is_rejected_before_the_host_call() {
+    HEADER_CALLS.set(0);
+    let rq = http::Request::open(http::GET, "http://t/", 0).unwrap();
+    assert_eq!(rq.header("X-A\r\nX-B", "1"), Err(Error::InvalidArg));
+    assert_eq!(rq.header("X-A:", "1"), Err(Error::InvalidArg));
+    assert_eq!(rq.header("X-A", "1\nX-B: 2"), Err(Error::InvalidArg));
+    assert_eq!(HEADER_CALLS.get(), 0);
+    assert_eq!(rq.header("X-A", "1"), Ok(()));
+    assert_eq!(HEADER_CALLS.get(), 1);
+}
+
+#[test]
+fn frames_set_counts_whole_frames_of_padded_rows() {
+    // 12 x 5: two bytes per row, ten bytes per frame.
+    assert_eq!(canvas::frame_bytes(12, 5), 10);
+    assert_eq!(canvas::frame_bytes(8, 5), 5);
+    assert_eq!(canvas::frames_set(12, 5, &[0u8; 30]), Ok(3));
+    assert_eq!(FRAMES_SET.get(), (30, 12, 5, 3));
+}
+
+#[test]
+fn frames_set_refuses_partial_frames_before_the_host_call() {
+    FRAMES_SET_CALLS.set(0);
+    assert_eq!(
+        canvas::frames_set(12, 5, &[0u8; 29]),
+        Err(Error::InvalidArg)
+    );
+    assert_eq!(
+        canvas::frames_set(12, 5, &[0u8; 31]),
+        Err(Error::InvalidArg)
+    );
+    assert_eq!(canvas::frames_set(12, 5, &[]), Err(Error::InvalidArg));
+    assert_eq!(canvas::frames_set(0, 5, &[0u8; 10]), Err(Error::InvalidArg));
+    assert_eq!(
+        canvas::frames_set(12, 0, &[0u8; 10]),
+        Err(Error::InvalidArg)
+    );
+    assert_eq!(FRAMES_SET_CALLS.get(), 0);
+}
+
+#[test]
+fn frames_play_passes_the_run_and_the_final_refresh() {
+    canvas::frames_play(2, 3, true, 800, -1, 40, canvas::FinalRefresh::Settle).unwrap();
+    assert_eq!(
+        FRAMES_PLAY.get(),
+        (
+            2,
+            3,
+            true,
+            800,
+            -1,
+            40,
+            ffi::HOST_FRAMES_REFRESH_SETTLE as u32
+        )
+    );
+    canvas::frames_play(0, 1, false, 200, 0, 0, canvas::FinalRefresh::Partial).unwrap();
+    assert_eq!(FRAMES_PLAY.get().6, ffi::HOST_FRAMES_REFRESH_PARTIAL as u32);
+    canvas::frames_play(0, 1, false, 200, 0, 0, canvas::FinalRefresh::Full).unwrap();
+    assert_eq!(FRAMES_PLAY.get().6, ffi::HOST_FRAMES_REFRESH_FULL as u32);
+}
+
+#[test]
+fn frames_state_is_none_without_a_running_sequence() {
+    FRAMES_STATE.set(ffi::HOST_ERR_NOT_FOUND);
+    assert_eq!(canvas::frames_state(), None);
+    FRAMES_STATE.set(0);
+    assert_eq!(canvas::frames_state(), Some(0));
+    FRAMES_STATE.set(15);
+    assert_eq!(canvas::frames_state(), Some(15));
+}

@@ -3,10 +3,9 @@
   "translations": {
     "de": {
       "meta.name": "Grove LED",
-      "meta.description": "Steuert den WS2813-LED-Streifen am Grove-Port.",
+      "meta.description": "Steuert einen WS2812/WS2813/SK6812-LED-Streifen am Grove-Port.",
       "menu_enable": "LEDs",
       "menu_count": "Anzahl LEDs",
-      "menu_bright": "Helligkeit",
       "menu_color": "Farbe",
       "menu_effect": "Effekt",
       "menu_speed": "Geschwindigkeit",
@@ -15,13 +14,7 @@
       "effect_blink": "Blinken",
       "effect_breathing": "Atmen",
       "effect_random": "Zufall",
-      "effect_cpuload": "CPU-Last",
-      "label_r": "Rot",
-      "label_g": "Grün",
-      "label_b": "Blau",
-      "on": "An",
-      "off": "Aus",
-      "saved": "Gespeichert"
+      "effect_cpuload": "CPU-Last"
     }
   }
 }

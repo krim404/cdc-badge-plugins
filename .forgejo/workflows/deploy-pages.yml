@@ -1,12 +1,19 @@
 name: Deploy Codeberg Pages
 
+# Publishes the web installer with the files of a Codeberg release. The build
+# workflow calls this after releasing a tag; a manual run redeploys a tag.
 on:
-  push:
-    tags: ['v*']
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
   workflow_dispatch:
-
-env:
-  BINARYEN_VERSION: version_119
+    inputs:
+      tag:
+        description: Release tag whose files the installer serves
+        required: true
+        type: string
 
 jobs:
   deploy:
@@ -14,37 +21,34 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
 
       - name: Setup Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.15'
 
-      - name: Install Rust (wasm32) and wasm-opt
+      - name: Download and verify the release files
+        env:
+          TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
         run: |
           set -euo pipefail
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --target wasm32-unknown-unknown
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          curl -L "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" | tar xz
-          sudo cp "binaryen-${BINARYEN_VERSION}/bin/wasm-opt" /usr/local/bin/
-
-      - name: Build all plugins
-        run: ./tools/build_all.sh
-
-      - name: Resolve version tag
-        id: version
-        env:
-          GIT_REF: ${{ github.ref }}
-        run: |
-          VERSION="${GIT_REF#refs/tags/}"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          mkdir -p dist
+          base="$SERVER/$REPO/releases/download/$TAG"
+          curl -fsSL -o dist/SHA256SUMS "$base/SHA256SUMS"
+          for f in $(awk '{print $2}' dist/SHA256SUMS); do
+            curl -fsSL -o "dist/$f" "$base/$f"
+          done
+          (cd dist && sha256sum -c SHA256SUMS)
 
       - name: Assemble pages content
         env:
-          TAG: ${{ steps.version.outputs.version }}
+          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           mkdir -p _site/dist
@@ -56,8 +60,14 @@ jobs:
             --version "${TAG}" \
             --out _site/catalog.json
 
+      - name: Check that the served files are the release files
+        run: |
+          set -euo pipefail
+          cd _site/dist
+          grep -E '\.(wasm|meta\.json|lang\.json)$' ../../dist/SHA256SUMS | sha256sum -c
+
       - name: Deploy to Codeberg Pages
-        uses: https://codeberg.org/git-pages/action@v2
+        uses: https://codeberg.org/git-pages/action@2b24bbb7ff943d3c8fe1df91326adec66daea6dd # v2.2.0
         with:
           site: 'https://${{ forge.repository_owner }}.codeberg.page/cdc-badge-plugins/'
           token: ${{ forge.token }}

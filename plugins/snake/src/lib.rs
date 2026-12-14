@@ -16,17 +16,14 @@ extern crate alloc;
 
 pub mod game;
 
-#[cfg(target_arch = "wasm32")]
 mod render;
-#[cfg(target_arch = "wasm32")]
 mod sprites;
 
-#[cfg(target_arch = "wasm32")]
 mod plugin {
-    use core::cell::Cell;
-    use core::ops::Deref;
 
-    use cdc_badge_plugin::{canvas, event, log, nvs, plugin_main, random, time, ui};
+    use cdc_badge_plugin::{
+        canvas, event, log, nvs, plugin_main, random, time, ui, PluginCell, Result,
+    };
 
     use crate::game::{
         clamp_speed_level, step_interval_ms, Direction, Game, StepOutcome, HIGHSCORE_KEYS,
@@ -56,26 +53,6 @@ mod plugin {
     const K_DOWN: u32 = b'8' as u32;
     const K_PAUSE: u32 = b'5' as u32;
 
-    /// Single-threaded WASM plugin: a Sync wrapper around Cell is enough.
-    /// Mirrors the PluginCell pattern from canvas_demo/sci_calc.
-    pub(crate) struct PluginCell<T>(Cell<T>);
-    unsafe impl<T> Sync for PluginCell<T> {}
-    impl<T: Copy> PluginCell<T> {
-        pub(crate) const fn new(v: T) -> Self {
-            Self(Cell::new(v))
-        }
-    }
-    impl<T> Deref for PluginCell<T> {
-        type Target = Cell<T>;
-        fn deref(&self) -> &Cell<T> {
-            &self.0
-        }
-    }
-
-    /// The running game lives in a RefCell because it is not `Copy`.
-    struct PluginRef<T>(core::cell::RefCell<T>);
-    unsafe impl<T> Sync for PluginRef<T> {}
-
     #[derive(Copy, Clone, PartialEq, Eq)]
     enum Screen {
         Title,
@@ -87,7 +64,7 @@ mod plugin {
     }
 
     static SCREEN: PluginCell<Screen> = PluginCell::new(Screen::Title);
-    static GAME: PluginRef<Option<Game>> = PluginRef(core::cell::RefCell::new(None));
+    static GAME: PluginCell<Option<Game>> = PluginCell::new(None);
     static LAYOUT: PluginCell<Option<Layout>> = PluginCell::new(None);
     static BODY_SIZE: PluginCell<(u16, u16)> = PluginCell::new((0, 0));
     static LEVEL: PluginCell<u8> = PluginCell::new(DEFAULT_SPEED);
@@ -115,8 +92,8 @@ mod plugin {
     const REFRESH_WATCHDOG_MS: u64 = 2000;
 
     /// Load the persisted high score for a level (0 when unset).
-    fn load_best(level: u8) -> u32 {
-        nvs::get_u32(HIGHSCORE_KEYS[(level - 1) as usize]).unwrap_or(0)
+    fn load_best(level: u8) -> Result<u32> {
+        Ok(nvs::get_u32(HIGHSCORE_KEYS[(level - 1) as usize])?.unwrap_or(0))
     }
 
     /// Persist a new high score and mirror it; returns true when it beat
@@ -133,46 +110,47 @@ mod plugin {
     }
 
     /// Start a fresh round on the current layout and speed level.
-    fn start_round() {
+    fn start_round() -> Result<()> {
         let layout = match LAYOUT.get() {
             Some(l) => l,
-            None => return,
+            None => return Ok(()),
         };
         let seed = random::u32().unwrap_or(time::uptime_ms() as u32);
         let game = match Game::new(layout.grid_w, layout.grid_h, seed) {
             Some(g) => g,
             None => {
                 // Body too small for the minimum grid - bail out gracefully.
-                ui::push_toast("screen too small", 0, 2000);
-                ui::pop();
-                return;
+                log::if_err(TAG, ui::push_toast("screen too small", 0, 2000));
+                return ui::pop();
             }
         };
         let (w, h) = BODY_SIZE.get();
-        render::start_round(w, h, &layout, &game, BEST.get());
-        *GAME.0.borrow_mut() = Some(game);
+        let rendered = render::start_round(w, h, &layout, &game, BEST.get());
+        *GAME.borrow_mut() = Some(game);
         LAST_STEP_MS.set(time::uptime_ms());
         SCREEN.set(Screen::Playing);
+        rendered
     }
 
     /// Leave the round (from any in-game screen) back to the title.
-    fn back_to_title() {
-        *GAME.0.borrow_mut() = None;
+    fn back_to_title() -> Result<()> {
+        *GAME.borrow_mut() = None;
         let (w, h) = BODY_SIZE.get();
-        render::show_title(w, h, LEVEL.get(), BEST.get());
+        let rendered = render::show_title(w, h, LEVEL.get(), BEST.get());
         SCREEN.set(Screen::Title);
+        rendered
     }
 
     /// Advance the game by one step and render the delta.
-    fn step_game() {
+    fn step_game() -> Result<()> {
         let layout = match LAYOUT.get() {
             Some(l) => l,
-            None => return,
+            None => return Ok(()),
         };
-        let mut slot = GAME.0.borrow_mut();
+        let mut slot = GAME.borrow_mut();
         let game = match slot.as_mut() {
             Some(g) => g,
-            None => return,
+            None => return Ok(()),
         };
 
         let old_head = game.head();
@@ -190,7 +168,7 @@ mod plugin {
                 }
                 SCREEN.set(Screen::Crashing);
                 CRASH_MS.set(time::uptime_ms());
-                render::play_crash_fx(&layout, old_head);
+                render::play_crash_fx(&layout, old_head)
             }
             outcome => {
                 let (w, _h) = BODY_SIZE.get();
@@ -202,30 +180,31 @@ mod plugin {
                     outcome == StepOutcome::Ate,
                     BEST.get(),
                     step_interval_ms(LEVEL.get()),
-                );
+                )
             }
         }
     }
 
-    fn handle_title_key(key: u32) {
+    fn handle_title_key(key: u32) -> Result<()> {
         match key {
             K_Y => start_round(),
             K_N => ui::pop(),
             k if (b'1' as u32..=b'5' as u32).contains(&k) => {
                 let level = clamp_speed_level(k - b'0' as u32);
+                let best = load_best(level)?;
                 LEVEL.set(level);
-                BEST.set(load_best(level));
+                BEST.set(best);
                 if let Err(e) = nvs::set_u32(NVS_SPEED, level as u32) {
                     log::warn(TAG, &alloc::format!("speed not saved: {:?}", e));
                 }
                 let (w, _h) = BODY_SIZE.get();
-                render::update_title_info(w, LEVEL.get(), BEST.get());
+                render::update_title_info(w, LEVEL.get(), BEST.get())
             }
-            _ => {}
+            _ => Ok(()),
         }
     }
 
-    fn handle_playing_key(key: u32) {
+    fn handle_playing_key(key: u32) -> Result<()> {
         let dir = match key {
             K_UP => Some(Direction::North),
             K_DOWN => Some(Direction::South),
@@ -234,37 +213,39 @@ mod plugin {
             _ => None,
         };
         if let Some(dir) = dir {
-            if let Some(game) = GAME.0.borrow_mut().as_mut() {
+            if let Some(game) = GAME.borrow_mut().as_mut() {
                 game.steer(dir);
             }
-            return;
+            return Ok(());
         }
         match key {
             K_PAUSE => {
                 let (w, h) = BODY_SIZE.get();
-                render::show_pause(w, h, true);
+                let rendered = render::show_pause(w, h, true);
                 SCREEN.set(Screen::Paused);
+                rendered
             }
             K_N => back_to_title(),
-            _ => {}
+            _ => Ok(()),
         }
     }
 
-    fn handle_paused_key(key: u32) {
+    fn handle_paused_key(key: u32) -> Result<()> {
         match key {
             K_PAUSE | K_Y => {
                 let (w, h) = BODY_SIZE.get();
-                render::show_pause(w, h, false);
+                let rendered = render::show_pause(w, h, false);
                 // Restart the step clock so the pause does not burst-step.
                 LAST_STEP_MS.set(time::uptime_ms());
                 SCREEN.set(Screen::Playing);
+                rendered
             }
             K_N => back_to_title(),
-            _ => {}
+            _ => Ok(()),
         }
     }
 
-    fn handle_game_over_key(key: u32) {
+    fn handle_game_over_key(key: u32) -> Result<()> {
         match key {
             K_Y => start_round(),
             _ => back_to_title(),
@@ -273,11 +254,12 @@ mod plugin {
 
     /// Bring up the game-over panel (from the explosion's completion action,
     /// its timeout fallback, or a key pressed during the explosion).
-    fn show_game_over_panel() {
-        let score = GAME.0.borrow().as_ref().map(Game::score).unwrap_or(0);
+    fn show_game_over_panel() -> Result<()> {
+        let score = GAME.borrow().as_ref().map(Game::score).unwrap_or(0);
         let (w, h) = BODY_SIZE.get();
-        render::show_game_over(w, h, score, BEST.get(), NEW_BEST.get());
+        let rendered = render::show_game_over(w, h, score, BEST.get(), NEW_BEST.get());
         SCREEN.set(Screen::GameOver);
+        rendered
     }
 
     // --- lifecycle exports ----------------------------------------------------
@@ -295,38 +277,47 @@ mod plugin {
     #[no_mangle]
     pub extern "C" fn plugin_on_enter() -> i32 {
         log::info(TAG, "enter");
+        log::if_err(TAG, enter());
+        0
+    }
+
+    fn enter() -> Result<()> {
+        // Persisted state is read before the canvas exists, so a read error
+        // leaves no playable view whose round could overwrite a high score.
+        let level = clamp_speed_level(nvs::get_u32(NVS_SPEED)?.unwrap_or(DEFAULT_SPEED as u32));
+        let best = load_best(level)?;
+
         // Empty title: no title bar, the body gets the whole panel height.
-        canvas::push("", ACT_KEY, 0);
+        canvas::push("", ACT_KEY, 0)?;
         // Max animation rate: the fastest speed level steps every 450 ms.
-        canvas::set_anim_policy(canvas::ANIM_REFRESH_AUTO, 5).ok();
+        canvas::set_anim_policy(canvas::ANIM_REFRESH_AUTO, 5)?;
         // Pause stepping while the panel does a FAST/FULL refresh (unreadable).
         if let Ok(id) = event::subscribe(event::DISPLAY_REFRESH, ACT_REFRESH) {
             REFRESH_SUB.set(id);
         }
 
-        let (w, h) = canvas::body_size();
+        let (w, h) = canvas::body_size()?;
         BODY_SIZE.set((w, h));
         LAYOUT.set(Some(Layout::compute(w, h)));
 
-        let level = clamp_speed_level(nvs::get_u32(NVS_SPEED).unwrap_or(DEFAULT_SPEED as u32));
         LEVEL.set(level);
-        BEST.set(load_best(level));
+        BEST.set(best);
 
-        render::create_sprites();
-        render::show_title(w, h, level, BEST.get());
+        render::create_sprites()?;
+        render::show_title(w, h, level, BEST.get())?;
         SCREEN.set(Screen::Title);
-        0
+        Ok(())
     }
 
     #[no_mangle]
     pub extern "C" fn plugin_on_exit() -> i32 {
         let sub = REFRESH_SUB.get();
         if sub != 0 {
-            event::unsubscribe(sub);
+            log::if_err(TAG, event::unsubscribe(sub));
             REFRESH_SUB.set(0);
         }
         REFRESH_BUSY.set(false);
-        *GAME.0.borrow_mut() = None;
+        *GAME.borrow_mut() = None;
         0
     }
 
@@ -346,13 +337,13 @@ mod plugin {
                 let interval = step_interval_ms(LEVEL.get()) as u64;
                 if uptime_ms.saturating_sub(LAST_STEP_MS.get()) >= interval {
                     LAST_STEP_MS.set(uptime_ms);
-                    step_game();
+                    log::if_err(TAG, step_game());
                 }
             }
             // Safety net: if the explosion's completion action never
             // arrives, force the game-over panel instead of hanging.
             Screen::Crashing if uptime_ms.saturating_sub(CRASH_MS.get()) >= CRASH_FX_TIMEOUT_MS => {
-                show_game_over_panel();
+                log::if_err(TAG, show_game_over_panel());
             }
             _ => {}
         }
@@ -372,12 +363,12 @@ mod plugin {
             }
             ACT_BOOM_DONE => {
                 if SCREEN.get() == Screen::Crashing {
-                    show_game_over_panel();
+                    log::if_err(TAG, show_game_over_panel());
                 }
                 0
             }
             ACT_KEY => {
-                match SCREEN.get() {
+                let result = match SCREEN.get() {
                     Screen::Title => handle_title_key(user_data),
                     Screen::Playing => handle_playing_key(user_data),
                     Screen::Paused => handle_paused_key(user_data),
@@ -387,7 +378,8 @@ mod plugin {
                         _ => show_game_over_panel(),
                     },
                     Screen::GameOver => handle_game_over_key(user_data),
-                }
+                };
+                log::if_err(TAG, result);
                 0
             }
             _ => 0,
@@ -395,5 +387,4 @@ mod plugin {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) use plugin::{PluginCell, ACT_BOOM_DONE};
+pub(crate) use plugin::ACT_BOOM_DONE;

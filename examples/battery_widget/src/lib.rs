@@ -116,8 +116,10 @@ pub extern "C" fn plugin_on_enter() -> i32 {
 
     // `push_info` opens a static modal with a title bar and a body. The
     // user dismisses it with the back button. Unlike `push_toast`, it
-    // stays on screen until the user closes it.
-    ui::push_info("Battery", &body);
+    // stays on screen until the user closes it. Like every host call it
+    // returns a `Result`; `log::if_err` logs a failure, since an entry
+    // point has no caller to hand it to.
+    log::if_err(TAG, ui::push_info("Battery", &body));
 
     0
 }

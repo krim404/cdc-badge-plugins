@@ -4,9 +4,10 @@
 //! A tape/ledger calculator drawn on a canvas: the top line is the live
 //! input/result, and each completed calculation drops into the history below.
 //! Short keys edit (0-9 digits, Y =, N backspace); long keys are quick
-//! functions (long 1-4 = + - x /, 5 ^, 6 sqrt, 7 x^2, 8 1/x, 9 %, 0 decimal),
-//! long Y opens the categorized function menu, long N clears all. The full
-//! scrollable history is reachable from the menu and exported as a .txt file.
+//! functions (long 1-4 = + - x /, 5 ^, 6 sqrt, 7 x^2, 8 1/x, 0 decimal),
+//! long 9 clears all, long Y opens the categorized function menu and long N,
+//! the system cancel, leaves the plugin. The full scrollable history is
+//! reachable from the menu and exported as a .txt file.
 
 #![no_std]
 
@@ -14,9 +15,8 @@ extern crate alloc;
 
 use alloc::format;
 use alloc::string::String;
-use core::cell::RefCell;
 
-use cdc_badge_plugin::{canvas, fs, i18n, log, nvs, plugin_main, time, ui};
+use cdc_badge_plugin::{canvas, fs, i18n, log, nvs, plugin_main, time, ui, PluginCell, Result};
 
 mod engine;
 use engine::{AngleMode, Calc, CalcError, Constant, Op, Unary};
@@ -34,6 +34,7 @@ const ACT_LEAF: u32 = 4; // leaf list select: user_data = leaf id
 // ASCII key codes delivered by the canvas key/long-press callbacks.
 const K_Y: u32 = b'Y' as u32;
 const K_N: u32 = b'N' as u32;
+const K_CLEAR_ALL: u32 = b'9' as u32;
 
 // Categories (user_data on ACT_CAT).
 const CAT_ARITH: u32 = 1;
@@ -89,20 +90,6 @@ const L_MC: u32 = 154;
 const NVS_ANGLE: &str = "angle";
 const HISTORY_FILE: &str = "history.txt";
 
-struct PluginCell<T>(RefCell<T>);
-unsafe impl<T> Sync for PluginCell<T> {}
-impl<T> PluginCell<T> {
-    const fn new(v: T) -> Self {
-        Self(RefCell::new(v))
-    }
-}
-impl<T> core::ops::Deref for PluginCell<T> {
-    type Target = RefCell<T>;
-    fn deref(&self) -> &RefCell<T> {
-        &self.0
-    }
-}
-
 static CALC: PluginCell<Calc> = PluginCell::new(Calc::new());
 
 fn error_key(e: CalcError) -> &'static str {
@@ -113,16 +100,16 @@ fn error_key(e: CalcError) -> &'static str {
     }
 }
 
-fn draw_face(full: bool) {
+fn draw_face(full: bool) -> Result<()> {
     let calc = CALC.borrow();
-    let (w, h) = canvas::body_size();
+    let (w, h) = canvas::body_size()?;
     let w = w as i16;
     let h = h as i16;
-    canvas::clear();
+    canvas::clear()?;
 
     // Status line: angle mode, memory flag, pending operator.
-    let _ = canvas::set_font(canvas::FONT_BUILTIN);
-    canvas::set_text_size(1);
+    canvas::set_font(canvas::FONT_BUILTIN)?;
+    canvas::set_text_size(1)?;
     let mut status = String::from(if calc.angle == AngleMode::Deg {
         i18n::tr_key("deg")
     } else {
@@ -136,8 +123,8 @@ fn draw_face(full: bool) {
         status.push_str("  ");
         status.push_str(psym);
     }
-    canvas::draw_text(0, 0, &status);
-    canvas::hline(0, 10, w);
+    canvas::draw_text(0, 0, &status)?;
+    canvas::hline(0, 10, w)?;
 
     // Top line: current value, or the error message, right-aligned and shrunk
     // to fit the width. Capped at 12pt so it stays proportionate on the 128px
@@ -154,31 +141,31 @@ fn draw_face(full: bool) {
             canvas::FONT_BOLD_9PT,
             canvas::FONT_BUILTIN,
         ],
-    )
-    .unwrap_or(canvas::FONT_BUILTIN);
-    let _ = canvas::set_font(font);
+    )?;
+    canvas::set_font(font)?;
     // 4px margin each side so the right-most digit is not clipped at the edge.
-    canvas::draw_text_aligned(4, 26, w - 8, shown, canvas::ALIGN_RIGHT);
+    canvas::draw_text_aligned(4, 26, w - 8, shown, canvas::ALIGN_RIGHT)?;
 
     // History tape: newest first, below the divider, never into the footer.
-    let _ = canvas::set_font(canvas::FONT_BUILTIN);
-    canvas::set_text_size(1);
-    canvas::hline(0, 32, w);
+    canvas::set_font(canvas::FONT_BUILTIN)?;
+    canvas::set_text_size(1)?;
+    canvas::hline(0, 32, w)?;
     const TOP: i16 = 36;
     const ROW: i16 = 10;
     let rows = (((h - TOP - 2) / ROW).max(0)) as usize;
     for (i, line) in calc.history.iter().rev().take(rows).enumerate() {
-        canvas::draw_text(0, TOP + (i as i16) * ROW, line);
+        canvas::draw_text(0, TOP + (i as i16) * ROW, line)?;
     }
 
-    canvas::commit(full);
+    canvas::commit(full)?;
+    Ok(())
 }
 
-fn redraw() {
-    draw_face(false);
+fn redraw() -> Result<()> {
+    draw_face(false)
 }
 
-fn open_menu() {
+fn open_menu() -> Result<()> {
     let angle_label = {
         let calc = CALC.borrow();
         format!(
@@ -202,10 +189,10 @@ fn open_menu() {
         .item(i18n::tr_key("history"), CAT_HISTORY, ui::UI_ICON_NOTES)
         .item(i18n::tr_key("export"), CAT_EXPORT, ui::UI_ICON_TASK)
         .item(i18n::tr_key("quit"), CAT_QUIT, ui::UI_ICON_BACK)
-        .push();
+        .push()
 }
 
-fn open_leaf_list(cat: u32) {
+fn open_leaf_list(cat: u32) -> Result<()> {
     let mut b = ui::ListBuilder::new(i18n::tr_key("menu")).on_select(ACT_LEAF);
     b = match cat {
         CAT_ARITH => b
@@ -249,7 +236,7 @@ fn open_leaf_list(cat: u32) {
             .item("MC", L_MC, ui::UI_ICON_NONE),
         _ => b,
     };
-    b.push();
+    b.push()
 }
 
 fn apply_leaf(id: u32) {
@@ -305,7 +292,6 @@ fn apply_quick_key(key: u32) {
         x if x == b'6' as u32 => calc.apply_unary(Unary::Sqrt),
         x if x == b'7' as u32 => calc.apply_unary(Unary::Sqr),
         x if x == b'8' as u32 => calc.apply_unary(Unary::Recip),
-        x if x == b'9' as u32 => calc.apply_op(Op::Percent),
         x if x == b'0' as u32 => calc.input_dot(),
         _ => {}
     }
@@ -321,17 +307,17 @@ fn build_history_text() -> String {
     out
 }
 
-fn do_export() {
+fn do_export() -> Result<()> {
     if CALC.borrow().history.is_empty() {
-        ui::push_toast(i18n::tr_key("empty"), ui::UI_ICON_INFO, 1500);
-        return;
+        return ui::push_toast(i18n::tr_key("empty"), ui::UI_ICON_INFO, 1500);
     }
+    // Without a clock the export falls back to a fixed file name.
     let name = match time::local_time() {
-        Some(t) => format!(
+        Ok(t) => format!(
             "{:02}{:02}-{:02}{:02}.txt",
             t.day, t.month, t.hour, t.minute
         ),
-        None => String::from("calc.txt"),
+        Err(_) => String::from("calc.txt"),
     };
     let text = build_history_text();
     if fs::write_str(&name, &text).is_ok() {
@@ -339,30 +325,98 @@ fn do_export() {
             format!("{} {}", i18n::tr_key("saved"), name),
             ui::UI_ICON_SUCCESS,
             2500,
-        );
+        )?;
     } else {
         log::error(TAG, "history export failed");
     }
+    Ok(())
 }
 
-fn do_history() {
+fn do_history() -> Result<()> {
     if CALC.borrow().history.is_empty() {
-        ui::push_toast(i18n::tr_key("empty"), ui::UI_ICON_INFO, 1500);
-        return;
+        return ui::push_toast(i18n::tr_key("empty"), ui::UI_ICON_INFO, 1500);
     }
     let text = build_history_text();
-    if fs::write_str(HISTORY_FILE, &text).is_ok() {
-        let _ = fs::view(HISTORY_FILE);
-    }
+    fs::write_str(HISTORY_FILE, &text)?;
+    fs::view(HISTORY_FILE)
 }
 
-#[no_mangle]
-pub extern "C" fn plugin_init() -> i32 {
-    if let Some(v) = nvs::get_u32(NVS_ANGLE) {
+fn load_angle() -> Result<()> {
+    if let Some(v) = nvs::get_u32(NVS_ANGLE)? {
         if v == 1 {
             CALC.borrow_mut().angle = AngleMode::Rad;
         }
     }
+    Ok(())
+}
+
+fn open_canvas() -> Result<()> {
+    canvas::push("", ACT_CANVAS_KEY, 0)?;
+    canvas::set_long_press_action(ACT_CANVAS_LONG)?;
+    canvas::set_footer(i18n::tr_key("hint"))?;
+    draw_face(true)
+}
+
+fn handle_action(action_id: u32, user_data: u32) -> Result<()> {
+    match action_id {
+        ACT_CANVAS_KEY => {
+            match user_data {
+                d if (b'0' as u32..=b'9' as u32).contains(&d) => {
+                    CALC.borrow_mut().input_digit((d - b'0' as u32) as u8);
+                }
+                K_Y => CALC.borrow_mut().equals(),
+                K_N => CALC.borrow_mut().backspace(),
+                _ => return Ok(()),
+            }
+            redraw()?;
+        }
+        ACT_CANVAS_LONG => match user_data {
+            K_Y => open_menu()?,
+            K_CLEAR_ALL => {
+                CALC.borrow_mut().clear_all();
+                draw_face(true)?;
+            }
+            _ => {
+                apply_quick_key(user_data);
+                redraw()?;
+            }
+        },
+        ACT_CAT => match user_data {
+            CAT_QUIT => {
+                ui::pop_to_plugin()?;
+                ui::pop()?;
+            }
+            CAT_ANGLE => {
+                let rad = {
+                    let mut calc = CALC.borrow_mut();
+                    calc.toggle_angle();
+                    calc.angle == AngleMode::Rad
+                };
+                nvs::set_u32(NVS_ANGLE, if rad { 1 } else { 0 })?;
+                ui::pop_to_plugin()?;
+                redraw()?;
+            }
+            CAT_HISTORY => do_history()?,
+            CAT_EXPORT => {
+                do_export()?;
+                ui::pop_to_plugin()?;
+                redraw()?;
+            }
+            cat => open_leaf_list(cat)?,
+        },
+        ACT_LEAF => {
+            apply_leaf(user_data);
+            ui::pop_to_plugin()?;
+            redraw()?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "C" fn plugin_init() -> i32 {
+    log::if_err(TAG, load_angle());
     0
 }
 
@@ -373,10 +427,7 @@ pub extern "C" fn plugin_deinit() -> i32 {
 
 #[no_mangle]
 pub extern "C" fn plugin_on_enter() -> i32 {
-    canvas::push("", ACT_CANVAS_KEY, 0);
-    canvas::set_long_press_action(ACT_CANVAS_LONG);
-    canvas::set_footer(i18n::tr_key("hint"));
-    draw_face(true);
+    log::if_err(TAG, open_canvas());
     0
 }
 
@@ -387,58 +438,6 @@ pub extern "C" fn plugin_on_exit() -> i32 {
 
 #[no_mangle]
 pub extern "C" fn plugin_on_action(action_id: u32, _idx: u32, user_data: u32) -> i32 {
-    match action_id {
-        ACT_CANVAS_KEY => {
-            match user_data {
-                d if (b'0' as u32..=b'9' as u32).contains(&d) => {
-                    CALC.borrow_mut().input_digit((d - b'0' as u32) as u8);
-                }
-                K_Y => CALC.borrow_mut().equals(),
-                K_N => CALC.borrow_mut().backspace(),
-                _ => return 0,
-            }
-            redraw();
-        }
-        ACT_CANVAS_LONG => match user_data {
-            K_Y => open_menu(),
-            K_N => {
-                CALC.borrow_mut().clear_all();
-                draw_face(true);
-            }
-            _ => {
-                apply_quick_key(user_data);
-                redraw();
-            }
-        },
-        ACT_CAT => match user_data {
-            CAT_QUIT => {
-                ui::pop_to_plugin();
-                ui::pop();
-            }
-            CAT_ANGLE => {
-                let rad = {
-                    let mut calc = CALC.borrow_mut();
-                    calc.toggle_angle();
-                    calc.angle == AngleMode::Rad
-                };
-                let _ = nvs::set_u32(NVS_ANGLE, if rad { 1 } else { 0 });
-                ui::pop_to_plugin();
-                redraw();
-            }
-            CAT_HISTORY => do_history(),
-            CAT_EXPORT => {
-                do_export();
-                ui::pop_to_plugin();
-                redraw();
-            }
-            cat => open_leaf_list(cat),
-        },
-        ACT_LEAF => {
-            apply_leaf(user_data);
-            ui::pop_to_plugin();
-            redraw();
-        }
-        _ => {}
-    }
+    log::if_err(TAG, handle_action(action_id, user_data));
     0
 }

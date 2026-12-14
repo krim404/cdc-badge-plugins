@@ -11,6 +11,9 @@
 //! [`crate::canvas::set_anim_policy`]), so think in durations of 500 ms and
 //! up.
 //!
+//! Only the foreground plugin of an unlocked badge has a canvas: for any
+//! other caller every call of this module returns `Err(Error::NotFound)`.
+//!
 //! ```ignore
 //! let h = anim::Anim::element(ELEM_TITLE)
 //!     .to(80, 0)
@@ -186,6 +189,8 @@ impl Anim {
 
 /// \brief Cancel a tween and its chained successors (no completion actions
 ///        fire); `handle` 0 cancels all of the canvas's tweens.
+/// \return `Err(Error::NotFound)` when nothing was cancelled (unknown handle,
+///         or handle 0 with no tween running) or the caller has no canvas.
 pub fn cancel(handle: u32) -> Result<()> {
     check(unsafe { ffi::host_anim_cancel(handle) })
 }
@@ -196,23 +201,25 @@ pub fn pause(handle: u32, paused: bool) -> Result<()> {
 }
 
 /// \brief Query a tween's state.
-pub fn state(handle: u32) -> State {
+/// \return The state, [`State::Finished`] once the host no longer knows the
+///         handle, `Err` on failure.
+pub fn state(handle: u32) -> Result<State> {
     match unsafe { ffi::host_anim_state(handle) } {
-        x if x == ffi::HOST_ANIM_STATE_DELAYED => State::Delayed,
-        x if x == ffi::HOST_ANIM_STATE_RUNNING => State::Running,
-        x if x == ffi::HOST_ANIM_STATE_PAUSED => State::Paused,
-        _ => State::Finished,
+        ffi::HOST_ANIM_STATE_DELAYED => Ok(State::Delayed),
+        ffi::HOST_ANIM_STATE_RUNNING => Ok(State::Running),
+        ffi::HOST_ANIM_STATE_PAUSED => Ok(State::Paused),
+        ffi::HOST_ERR_NOT_FOUND => Ok(State::Finished),
+        rc => Err(Error::from_code(rc)),
     }
 }
 
 /// \brief Number of live tweens plus playing sprites.
-pub fn active_count() -> u32 {
+pub fn active_count() -> Result<u32> {
     let rc = unsafe { ffi::host_anim_active_count() };
     if rc < 0 {
-        0
-    } else {
-        rc as u32
+        return Err(Error::from_code(rc));
     }
+    Ok(rc as u32)
 }
 
 /// \brief Blink an element: `count` on/off cycles of `period_ms` per phase
@@ -251,7 +258,7 @@ pub fn slide_group(
         if i == elem_ids.len() - 1 {
             a = a.on_done(done_action_id);
         }
-        last = a.start();
+        last = Ok(a.start()?);
     }
     last
 }

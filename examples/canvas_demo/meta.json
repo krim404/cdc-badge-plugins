@@ -3,8 +3,8 @@
   "version": "0.2.0",
   "author": "krim",
   "icon": "info",
-  "host_api_level_min": "0.8",
-  "linear_memory_kb": 64,
+  "host_api_level_min": "0.9",
+  "linear_memory_kb": 192,
   "i18n": {
     "default_language": "en",
     "meta": {
@@ -12,7 +12,7 @@
         "en": "Canvas Demo"
       },
       "description": {
-        "en": "Steps through canvas primitives, bitmaps, CP437 symbols, shades, elements, host-driven tweens, sprites and z-order layers. Y next, N exit."
+        "en": "Steps through canvas primitives, bitmaps, CP437 symbols, shades, elements, host-driven tweens, sprites, z-order layers and a frame sequence. Y next, N exit."
       }
     },
     "strings": {}

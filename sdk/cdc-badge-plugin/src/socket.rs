@@ -6,14 +6,11 @@
 //! connected to a single remote endpoint, so the read/write surface is
 //! identical; a UDP socket simply fixes its peer at connect time. Calls require
 //! `capabilities.socket = true` and an active network connection.
+//!
+//! Every `timeout_ms`: 0 selects 5 s, values above 30 s are capped at 30 s.
 
-use crate::{Error, Result};
-use alloc::ffi::CString;
-use core::ffi::{c_char, c_int};
-
-/// Protocol selector for `host_socket_open`; mirrors the host header.
-const HOST_SOCK_TCP: u8 = 0;
-const HOST_SOCK_UDP: u8 = 1;
+use crate::{cstring, ffi, Error, Result};
+use core::ffi::c_int;
 
 /// Shared connected-socket handle. Closed automatically on drop.
 struct Socket {
@@ -22,8 +19,8 @@ struct Socket {
 
 impl Socket {
     fn open(proto: u8, host: &str, port: u16, timeout_ms: u32) -> Result<Self> {
-        let host_c = CString::new(host).map_err(|_| Error::InvalidArg)?;
-        let rc = unsafe { host_socket_open(proto, host_c.as_ptr(), port, timeout_ms) };
+        let host_c = cstring(host)?;
+        let rc = unsafe { ffi::host_socket_open(proto, host_c.as_ptr(), port, timeout_ms) };
         if rc <= 0 {
             return Err(Error::from_code(rc));
         }
@@ -32,7 +29,7 @@ impl Socket {
 
     fn write(&self, data: &[u8], timeout_ms: u32) -> Result<usize> {
         let rc = unsafe {
-            host_socket_write(self.handle, crate::slice_ptr(data), data.len(), timeout_ms)
+            ffi::host_socket_write(self.handle, crate::slice_ptr(data), data.len(), timeout_ms)
         };
         if rc < 0 {
             Err(Error::from_code(rc))
@@ -42,7 +39,8 @@ impl Socket {
     }
 
     fn read(&self, out: &mut [u8], timeout_ms: u32) -> Result<usize> {
-        let rc = unsafe { host_socket_read(self.handle, out.as_mut_ptr(), out.len(), timeout_ms) };
+        let rc =
+            unsafe { ffi::host_socket_read(self.handle, out.as_mut_ptr(), out.len(), timeout_ms) };
         if rc < 0 {
             Err(Error::from_code(rc))
         } else {
@@ -54,7 +52,7 @@ impl Socket {
 impl Drop for Socket {
     fn drop(&mut self) {
         unsafe {
-            host_socket_close(self.handle);
+            ffi::host_socket_close(self.handle);
         }
     }
 }
@@ -69,7 +67,12 @@ impl TcpStream {
     /// \param timeout_ms Connect timeout in milliseconds.
     /// \return A live stream handle on success.
     pub fn connect(host: &str, port: u16, timeout_ms: u32) -> Result<Self> {
-        Ok(Self(Socket::open(HOST_SOCK_TCP, host, port, timeout_ms)?))
+        Ok(Self(Socket::open(
+            ffi::HOST_SOCK_TCP as u8,
+            host,
+            port,
+            timeout_ms,
+        )?))
     }
 
     /// \brief Wrap a socket handle already opened by the host (e.g. an inbound
@@ -107,7 +110,12 @@ impl UdpSocket {
     /// \param timeout_ms Reserved for symmetry with TCP; UDP connect is local.
     /// \return A live socket handle on success.
     pub fn connect(host: &str, port: u16, timeout_ms: u32) -> Result<Self> {
-        Ok(Self(Socket::open(HOST_SOCK_UDP, host, port, timeout_ms)?))
+        Ok(Self(Socket::open(
+            ffi::HOST_SOCK_UDP as u8,
+            host,
+            port,
+            timeout_ms,
+        )?))
     }
 
     /// \brief Send a datagram to the connected peer.
@@ -125,12 +133,4 @@ impl UdpSocket {
     pub fn read(&self, out: &mut [u8], timeout_ms: u32) -> Result<usize> {
         self.0.read(out, timeout_ms)
     }
-}
-
-#[link(wasm_import_module = "cdc")]
-extern "C" {
-    fn host_socket_open(proto: u8, host: *const c_char, port: u16, timeout_ms: u32) -> c_int;
-    fn host_socket_write(handle: c_int, data: *const u8, len: usize, timeout_ms: u32) -> c_int;
-    fn host_socket_read(handle: c_int, out: *mut u8, cap: usize, timeout_ms: u32) -> c_int;
-    fn host_socket_close(handle: c_int) -> c_int;
 }

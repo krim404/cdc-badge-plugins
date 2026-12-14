@@ -14,10 +14,12 @@ path = "src/lib.rs"
 [dependencies]
 cdc-badge-plugin = { path = "../../sdk/cdc-badge-plugin", default-features = false }
 serde      = { version = "1", default-features = false, features = ["derive", "alloc"] }
-serde_json = { version = "1", default-features = false, features = ["alloc"] }
-# `insecure-pk-encryption` gates PkDecryption, needed to read the Megolm key
-# backup (m.megolm_backup.v1.curve25519-aes-sha2). The "insecure" label is about
-# the PK *encryption* primitive; decrypting an existing backup is the standard use.
+# `raw_value` lets src/json.rs parse each event on its own (`Lenient`).
+serde_json = { version = "1", default-features = false, features = ["alloc", "raw_value"] }
+# `insecure-pk-encryption` gates PkDecryption and PkEncryption, needed for the
+# Megolm key backup (m.megolm_backup.v1.curve25519-aes-sha2). The scheme does not
+# authenticate its ciphertext: anyone who knows the backup public key can write
+# entries, so src/crypto.rs treats backup keys as unauthenticated.
 vodozemac  = { version = "0.12.0", features = ["insecure-pk-encryption"] }
 # AES-256-CTR for the SSSS (secret storage) unwrap of the key-backup private
 # key; the host AES binding is GCM-only.
@@ -33,8 +35,9 @@ sha2   = "0.11"
 
 # Only the wasm build needs the custom getrandom backend wired to the host RNG;
 # native test builds use the OS backend that vodozemac's getrandom picks itself.
-# The major must stay the one vodozemac resolves (0.4 via rand_core 0.10): the
-# backend is registered per major, so a mismatch leaves vodozemac's getrandom
-# without an entropy source on wasm32.
+# getrandom 0.4 calls the custom backend through `__getrandom_v03_custom`
+# (src/getrandom_shim.rs), whose signature uses this dependency's
+# `getrandom::Error`; the major must stay the one vodozemac resolves (0.4 via
+# rand_core 0.10) so the shim matches the function vodozemac's getrandom calls.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = "0.4"

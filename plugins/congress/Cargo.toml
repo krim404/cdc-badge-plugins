@@ -1,0 +1,18 @@
+[package]
+name = "congress"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[features]
+preview = ["dep:png"]
+
+[dependencies]
+cdc-badge-plugin = { path = "../../sdk/cdc-badge-plugin", features = ["panic_handler"] }
+serde         = { version = "1", default-features = false, features = ["derive", "alloc"] }
+serde_json    = { version = "1", default-features = false, features = ["alloc"] }
+png           = { version = "0.18", optional = true }

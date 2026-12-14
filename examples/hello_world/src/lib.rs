@@ -2,11 +2,12 @@
 //! \brief Hello-world smoke-test plugin: shows a toast on enter.
 //!
 //! This is the smallest possible CDC badge plugin. Read it first if you
-//! have never written one before. It demonstrates four ideas:
+//! have never written one before. It demonstrates five ideas:
 //!   1. how a plugin declares its lifecycle entry points,
 //!   2. how text is logged from inside the plugin sandbox,
 //!   3. how to show a short popup ("toast") on the badge screen,
-//!   4. how translatable text is pulled from the manifest via i18n keys.
+//!   4. how translatable text is pulled from the manifest via i18n keys,
+//!   5. how a command from the host is answered with a reply.
 
 // `no_std` tells the Rust compiler "do not link the standard library".
 // Plugins compile to WebAssembly and run inside the badge firmware, where
@@ -25,7 +26,7 @@ extern crate alloc;
 // API: `log` writes to the badge log, `ui` draws UI elements, and
 // `plugin_main` is the macro that wires up the WASM entry points the
 // firmware expects to find.
-use cdc_badge_plugin::{cmd, log, plugin_main, ui};
+use cdc_badge_plugin::{cmd, log, plugin_main, ui, Error};
 
 // `plugin_main!()` expands into the small amount of boilerplate every
 // plugin needs (panic handler, global allocator, FFI shims). Forgetting
@@ -95,10 +96,16 @@ pub extern "C" fn plugin_on_enter() -> i32 {
     // the active language's `.lang.json`, then falls back to the English
     // value stored in `meta.json`. If the key is missing everywhere, the
     // key itself is returned, which makes mistakes easy to spot on screen.
-    ui::push_toast(
-        cdc_badge_plugin::i18n::tr_key("greeting"),
-        ui::UI_ICON_SUCCESS,
-        2500,
+    //
+    // Every host call returns a `Result`. An entry point has no caller to
+    // hand an error to, so `log::if_err` writes it to the serial log.
+    log::if_err(
+        TAG,
+        ui::push_toast(
+            cdc_badge_plugin::i18n::tr_key("greeting"),
+            ui::UI_ICON_SUCCESS,
+            2500,
+        ),
     );
     0
 }
@@ -118,18 +125,40 @@ pub extern "C" fn plugin_on_exit() -> i32 {
 
 /// \brief Optional hook fired when the host forwards a command string.
 /// \param len Length in bytes of the pending command.
-/// \return `0` on success.
+/// \return `0` on success, a negative `HOST_ERR_*` code on failure.
 //
 // The firmware buffers the command and calls this export with its length.
-// The plugin pulls the bytes with `cmd::consume`, which copies them into a
-// plugin-owned buffer and clears the host-side pending slot. A plugin that
+// `cmd::handle` pulls the bytes (`cmd::consume`), runs the closure and turns
+// its `Result` into the return code the caller sees. Inside the closure,
+// `cmd::reply_line` sends one line of text back to the caller; call it as
+// often as you like to return a list. Over serial the exchange looks like:
+//
+//   PLUGIN CMD hello_world words alpha beta
+//   | alpha
+//   | beta
+//   OK
+//
+// An unknown command fails with `Error::NotFound`, which the caller sees as
+// `ERR handler -4` (after the usage line this plugin replies). A plugin that
 // does not export `plugin_on_cmd` simply never receives commands; the
 // `PLUGIN CMD` serial subcommand then reports `ERR no_handler`.
 #[no_mangle]
 pub extern "C" fn plugin_on_cmd(len: u32) -> i32 {
-    match cmd::consume(len as usize) {
-        Some(command) => log::info(TAG, &alloc::format!("cmd: {}", command)),
-        None => log::warn(TAG, "cmd: empty"),
-    }
-    0
+    cmd::handle(len, |command| {
+        log::info(TAG, &alloc::format!("cmd: {}", command));
+        let (verb, args) = command.split_once(' ').unwrap_or((command, ""));
+        match verb {
+            "echo" => cmd::reply_line(args),
+            "words" => {
+                for word in args.split_whitespace() {
+                    cmd::reply_line(word)?;
+                }
+                Ok(())
+            }
+            _ => {
+                cmd::reply_line("usage: echo <text> | words <text>")?;
+                Err(Error::NotFound)
+            }
+        }
+    })
 }

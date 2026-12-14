@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "author": "krim",
   "icon": "notes",
-  "host_api_level_min": "0.7",
-  "linear_memory_kb": 64,
+  "host_api_level_min": "0.9",
+  "linear_memory_kb": 192,
   "i18n": {
     "default_language": "en",
     "meta": {
@@ -22,7 +22,9 @@
       "menu_inbox":  { "en": "Inbox",           "de": "Posteingang" },
       "compose":     { "en": "Message",         "de": "Nachricht" },
       "received":    { "en": "New message",     "de": "Neue Nachricht" },
-      "empty_inbox": { "en": "No messages yet", "de": "Noch keine Nachrichten" }
+      "empty_inbox": { "en": "No messages yet", "de": "Noch keine Nachrichten" },
+      "receive_off": { "en": "Receiving is unavailable", "de": "Empfang nicht verfügbar" },
+      "send_failed": { "en": "Not sent",        "de": "Nicht gesendet" }
     }
   },
   "capabilities": {

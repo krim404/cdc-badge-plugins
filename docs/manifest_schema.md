@@ -2,19 +2,36 @@
 
 Every plugin ships a JSON manifest next to its `.wasm`. The host parses it at load time, registers the i18n strings, validates the capabilities, then satisfies the prerequisites before running the plugin.
 
+The firmware rejects a manifest that repeats a key within one object, gives a field of the table below the wrong JSON type (for example `"wifi": "true"`), or holds a number that is not an integer in range. Unknown keys are ignored by the firmware; `tools/validate_manifest.py` rejects unknown capability names and applies every firmware rule, so a manifest it accepts loads on the badge.
+
 ## Fields
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `id` | string | yes | Used as filename stem. By convention lowercase `[a-z][a-z0-9_]*`; the parser only requires it to be non-empty. |
+| `id` | string | yes | Used as filename stem, NVS namespace prefix and secure-element slot owner. `[a-z][a-z0-9_]{1,31}` (2-32 chars); the firmware refuses any other id. |
 | `version` | string | yes | SemVer `MAJOR.MINOR.PATCH`. |
 | `author` | string | no | Free text. |
 | `icon` | string | no | Built-in icon identifier (`info`, `battery`, `ha`, ...). |
-| `host_api_level_min` | string | yes | Minimum host API level required, `MAJOR.MINOR`. |
-| `linear_memory_kb` | int | yes | Declared linear memory, 16-1024 KB. Informational: the firmware validates the range and shows the value, the module's own memory declaration sizes the instance. |
+| `host_api_level_min` | string | yes | Minimum host API level required, `MAJOR.MINOR`. The firmware loads the plugin if the major matches its own and the minor is not higher. |
+| `linear_memory_kb` | int | no | Linear memory limit, 16-4096 KB, default 64. The firmware rounds it up to whole 64 KB WebAssembly pages and caps the plugin's linear memory with it: `memory.grow` beyond it returns -1, and a module whose initial memory is larger does not load. See [Choosing `linear_memory_kb`](#choosing-linear_memory_kb). |
 | `i18n` | object | no | Localised strings (see below). |
 | `capabilities` | object | no | What the plugin is allowed to do. |
 | `prerequisites` | object | no | What the host must establish before running the plugin. |
+
+## Choosing `linear_memory_kb`
+
+A plugin's linear memory is its initial memory plus everything the allocator grows at runtime:
+
+- **Initial memory**: the shadow stack, then the static data, rounded up to 64 KB pages. The workspace (`.cargo/config.toml`) and both templates link a 32 KiB stack (`-zstack-size=32768`), placed below the data so an overflow traps. A typical plugin then starts with one page (64 KB). Without the setting, Rust links a 1 MiB stack and the module starts with 1088 KB.
+- **Heap**: `dlmalloc` grows memory in 64 KB steps and never returns it. Any allocation costs at least one page. Buffers sized by input (HTTP bodies, files, parsed JSON) dominate: a 64 KB body read into a `Vec` and then copied or parsed needs two to three times its size.
+
+To pick the value:
+
+1. Build and read the initial memory: `wasm-objdump -x <plugin>.wasm | grep pages` (`initial` times 64 KB). `tools/build_all.sh` refuses a module whose initial memory does not fit its manifest (`tools/validate_manifest.py --wasm`).
+2. Find the peak: run the plugin's largest legitimate input (biggest body, file or job its caps allow) and read the module's memory size afterwards, for example by running the `.wasm` in node with stubbed `cdc` imports and reading `memory.buffer.byteLength`.
+3. Declare the peak plus about 50 percent, at least one spare page, rounded up to a multiple of 64.
+
+A plugin that hits its limit gets a failed allocation and traps; the firmware keeps running. Bound every input-sized buffer with an explicit cap so the peak is known. The no_std plugins of this repository need at most about 4 KiB of stack without recursion, and `serde_json` input nested to its depth limit of 128 still fits in 32 KiB (`home_assistant`). A plugin with larger frames raises its stack in a `build.rs` (`plugins/matrix/build.rs` sets 256 KiB for vodozemac) and adds the difference to `linear_memory_kb`.
 
 ## i18n
 
@@ -64,13 +81,13 @@ for what each one allows, how it is enforced, and the behavioral flags
   "pwm_pins": [],
   "adc_pins": [],
   "i2c_bus": [],
-  "nvs_namespace": "plugin_ha"
+  "nvs_namespace": "plg_home_assist"
 }
 ```
 
 | Field | Type | Meaning |
 |-------|------|---------|
-| `wifi`, `ble`, `http`, `socket`, `net_listen`, `display_lowlevel`, `usb_cdc`, `vfat`, `vcard`, `pixel_strip`, `ui_exclusive` | bool | Gate the matching host API family. |
+| `wifi`, `ble`, `http`, `socket`, `net_listen`, `display_lowlevel`, `usb_cdc`, `vfat`, `vcard`, `alarm`, `pixel_strip`, `ui_exclusive` | bool | Gate the matching host API family. `pixel_strip` also needs its data pin granted (`grove`, `sao` or a pin list). |
 | `background`, `autoload`, `prevent_sleep` | bool | Behavioral flags. |
 | `grove`, `sao` | bool | Hardware port shortcuts. |
 | `rmem` | string[] | Named secure-memory slots (1-15 chars). Requires `nvs_namespace`. |
@@ -78,8 +95,8 @@ for what each one allows, how it is enforced, and the behavioral flags
 | `ble_service_uuids` | string[] | 128-bit lowercase UUIDs for GATT services. |
 | `message_types` | string[] | MIME types handled for badge-to-badge message transfer. A non-empty list implies messaging; sending also requires `ble`. |
 | `provides` | string[] | External features this plugin provides to other plugins (`[a-z][a-z0-9_]*`, max 4). See [capabilities.md](capabilities.md#provided-external-features). |
-| `gpio_pins`, `pwm_pins`, `adc_pins`, `i2c_bus` | int[] | Hardware pins / buses the plugin may use. |
-| `nvs_namespace` | string | Must start with `plg_` or `plugin_`; `[a-z0-9_]` only; max 15 chars. |
+| `gpio_pins`, `pwm_pins`, `adc_pins`, `i2c_bus` | int[] | Hardware pins / buses the plugin may use, integers 0-255. Pins must be on the plugin pin whitelist (see [Capabilities](capabilities.md#static-checks-at-load)); I2C bus 0 (charger and IO expander) is reserved. |
+| `nvs_namespace` | string | `plg_<id>` cut to 15 chars, or a name that starts with it; `[a-z0-9_]` only; max 15 chars. Without it the plugin uses `plg_<id>` cut to 15 chars. |
 
 ## prerequisites
 
@@ -91,4 +108,8 @@ for what each one allows, how it is enforced, and the behavioral flags
 }
 ```
 
-`on_fail` is one of `abort`, `warn`, `callback`. See [Plugin Lifecycle](plugin_lifecycle.md) for the order in which the host evaluates them.
+Known names: `wifi_connected` (needs the `wifi` capability), `time_synced`,
+`battery_min` (`min_pct`), `usb_connected`, `not_charging`, `min_free_psram`
+(`kb`), `min_free_dram` (`kb`), `unlocked`. Any other name stops the start.
+
+`on_fail` is one of `abort` (default), `warn`, `callback`. See [Plugin Lifecycle](plugin_lifecycle.md) for the order in which the host evaluates them.

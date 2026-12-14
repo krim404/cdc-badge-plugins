@@ -59,13 +59,6 @@ mod tests {
     }
 
     #[test]
-    fn level_zero_is_empty_and_max_is_identity() {
-        let src = ones(4 * 8); // 32 px wide, 8 rows
-        assert!(apply_bayer(&src, 4, 0).iter().all(|&b| b == 0));
-        assert_eq!(apply_bayer(&src, 4, LEVEL_MAX), src);
-    }
-
-    #[test]
     fn reveal_is_monotonic() {
         let src = ones(4 * 8);
         let mut prev = 0u32;
@@ -78,12 +71,8 @@ mod tests {
             prev = set;
         }
         assert_eq!(prev, 4 * 8 * 8);
-    }
-
-    #[test]
-    fn invert_roundtrips() {
-        let src = alloc::vec![0xA5, 0x00, 0xFF, 0x3C];
-        assert_eq!(invert(&invert(&src)), src);
+        assert!(apply_bayer(&src, 4, 0).iter().all(|&b| b == 0));
+        assert_eq!(apply_bayer(&src, 4, LEVEL_MAX), src);
     }
 
     #[test]

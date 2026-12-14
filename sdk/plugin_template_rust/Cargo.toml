@@ -9,7 +9,7 @@ crate-type = ["cdylib"]
 path = "src/lib.rs"
 
 [dependencies]
-cdc-badge-plugin = { git = "https://github.com/krim404/cdc-badge-plugins", features = ["panic_handler"] }
+cdc-badge-plugin = { git = "https://github.com/krim404/cdc-badge-plugins", tag = "v0.9.0", features = ["panic_handler"] }
 
 [profile.release]
 opt-level = "z"

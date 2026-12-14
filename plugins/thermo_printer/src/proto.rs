@@ -8,26 +8,20 @@
 //! Printer rows are LSB-first within each byte (bit 0 = leftmost pixel), the
 //! opposite of the badge raster layout, so row encoding reverses each byte.
 
-#![allow(dead_code)]
-
 use alloc::vec::Vec;
 
-/// GATT service UUID of the cat printer family (16-bit 0xAE30).
-pub const SERVICE_UUID: &str = "0000ae30-0000-1000-8000-00805f9b34fb";
-/// TX characteristic (badge -> printer, write without response).
-pub const TX_UUID: &str = "0000ae01-0000-1000-8000-00805f9b34fb";
-/// RX characteristic (printer -> badge, notify).
-pub const RX_UUID: &str = "0000ae02-0000-1000-8000-00805f9b34fb";
-
-/// Service UUID in the 16-byte little-endian layout the BLE host API uses.
+/// GATT service UUID of the cat printer family,
+/// `0000ae30-0000-1000-8000-00805f9b34fb`, in the 16-byte little-endian
+/// layout the BLE host API uses.
 pub const SERVICE_UUID_LE: [u8; 16] = [
     0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80, 0x00, 0x10, 0x00, 0x00, 0x30, 0xae, 0x00, 0x00,
 ];
-/// TX characteristic UUID (little-endian).
+/// TX characteristic `0000ae01-...` (badge -> printer; written without or
+/// with response, as its GATT properties allow), little-endian.
 pub const TX_UUID_LE: [u8; 16] = [
     0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80, 0x00, 0x10, 0x00, 0x00, 0x01, 0xae, 0x00, 0x00,
 ];
-/// RX characteristic UUID (little-endian).
+/// RX characteristic `0000ae02-...` (printer -> badge, notify), little-endian.
 pub const RX_UUID_LE: [u8; 16] = [
     0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80, 0x00, 0x10, 0x00, 0x00, 0x02, 0xae, 0x00, 0x00,
 ];
@@ -232,6 +226,7 @@ pub fn job_finish(feed_steps: u16) -> Vec<u8> {
 /// Build the full byte stream for one print job from a packed raster. The
 /// sequence mirrors the reference implementation: speed, energy, apply, one
 /// blank lead row, the rows, then the paper feed.
+#[cfg(test)]
 pub fn build_job(
     bits: &[u8],
     stride: usize,
@@ -266,16 +261,6 @@ mod tests {
     }
 
     #[test]
-    fn frame_golden_bytes() {
-        let f = frame(CMD_FEED_PAPER, &[0x70, 0x00]);
-        assert_eq!(f[..6], [0x51, 0x78, 0xA1, 0x00, 0x02, 0x00]);
-        assert_eq!(f[6..8], [0x70, 0x00]);
-        assert_eq!(f[8], crc8(&[0x70, 0x00]));
-        assert_eq!(f[9], 0xFF);
-        assert_eq!(f.len(), 10);
-    }
-
-    #[test]
     fn setup_frames_match_reference_vectors() {
         // Vectors from printable's packets.rs tests.
         assert_eq!(
@@ -290,6 +275,12 @@ mod tests {
             frame(CMD_APPLY_ENERGY, &[0x01]),
             [0x51, 0x78, 0xBE, 0x00, 0x01, 0x00, 0x01, 0x07, 0xFF]
         );
+        let f = frame(CMD_FEED_PAPER, &[0x70, 0x00]);
+        assert_eq!(f[..6], [0x51, 0x78, 0xA1, 0x00, 0x02, 0x00]);
+        assert_eq!(f[6..8], [0x70, 0x00]);
+        assert_eq!(f[8], crc8(&[0x70, 0x00]));
+        assert_eq!(f[9], 0xFF);
+        assert_eq!(f.len(), 10);
     }
 
     #[test]
@@ -316,6 +307,15 @@ mod tests {
             None
         );
         assert_eq!(parse_status(&[0x51, 0x78, 0xAE, 0x01]), None);
+        // Trailing byte after a valid notification, wrong end marker.
+        assert_eq!(
+            parse_status(&[0x51, 0x78, 0xAE, 0x01, 0x01, 0x00, 0x10, 0x70, 0xFF, 0x00]),
+            None
+        );
+        assert_eq!(
+            parse_status(&[0x51, 0x78, 0xAE, 0x01, 0x01, 0x00, 0x10, 0x70, 0x00]),
+            None
+        );
     }
 
     #[test]
@@ -326,6 +326,20 @@ mod tests {
         assert_eq!(reverse_bits(0xAA), 0x55);
         assert_eq!(reverse_bits(0x00), 0x00);
         assert_eq!(reverse_bits(0xFF), 0xFF);
+    }
+
+    #[test]
+    fn wide_rows_print_like_their_first_row_bytes() {
+        const EXTRA: usize = 4;
+        let row: Vec<u8> = [[0u8; ROW_BYTES].as_slice(), &[0xFF; EXTRA]].concat();
+        let wide = row.repeat(2);
+        let narrow = [0u8; 2 * ROW_BYTES];
+        for rle in [false, true] {
+            assert_eq!(
+                job_rows(&wide, ROW_BYTES + EXTRA, 0, 2, rle),
+                job_rows(&narrow, ROW_BYTES, 0, 2, rle)
+            );
+        }
     }
 
     #[test]

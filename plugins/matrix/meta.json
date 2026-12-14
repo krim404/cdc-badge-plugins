@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "author": "krim",
   "icon": "info",
-  "host_api_level_min": "0.7",
-  "linear_memory_kb": 1024,
+  "host_api_level_min": "0.9",
+  "linear_memory_kb": 2240,
   "i18n": {
     "default_language": "en",
     "meta": {
@@ -32,6 +32,8 @@
       "sys_server": { "en": "Server URL" },
       "sys_key": { "en": "E2EE key" },
       "sys_login": { "en": "Login & save" },
+      "sys_e2ee_info": { "en": "E2EE limits" },
+      "e2ee_limits": { "en": "Devices are not verified: your homeserver can read what you send and fake senders. Replayed messages are not detected." },
       "sys_reset": { "en": "Reset module" },
       "hint_system": { "en": "[Y] Edit [N] Back" },
       "new_room_prompt": { "en": "Room/alias or @user:server" },
@@ -41,7 +43,10 @@
       "invite_confirm": { "en": "Accept invitation?" },
       "reset_confirm": { "en": "Erase all Matrix data?" },
       "reset_done": { "en": "Module reset" },
+      "reset_failed": { "en": "Reset incomplete - try again" },
       "login_failed": { "en": "Login failed" },
+      "session_expired": { "en": "Session expired - log in again" },
+      "token_too_long": { "en": "Access token too long for secure storage" },
       "logged_in": { "en": "Logged in" },
       "connecting": { "en": "Connecting..." },
       "sending": { "en": "Sending..." },
@@ -65,7 +70,6 @@
   "capabilities": {
     "wifi": true,
     "http": true,
-    "ui_exclusive": true,
     "prevent_sleep": true,
     "nvs_namespace": "plg_matrix",
     "rmem": [

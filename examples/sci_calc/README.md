@@ -29,11 +29,11 @@ tap.
 | 6   | digit 6     | `sqrt` |
 | 7   | digit 7     | `x^2` |
 | 8   | digit 8     | `1/x` |
-| 9   | digit 9     | `%` |
+| 9   | digit 9     | clear all |
 | Y   | `=` (equals/enter) | open the function menu |
-| N   | backspace   | clear all |
+| N   | backspace   | leave the plugin (system cancel) |
 
-`N + Y` together is the system exit chord (handled by the OS).
+`%` is in the Arithmetic menu.
 
 ## Menu
 
@@ -50,7 +50,11 @@ Long-press `Y` opens the categorized, scrollable menu:
 - **Quit**: leave the plugin
 
 Calculations use immediate left-to-right execution (no operator precedence),
-like a classic pocket calculator: `2 + 3 x 4 =` yields `20`.
+like a classic pocket calculator: `2 + 3 x 4 =` yields `20`. A recalled
+memory, a constant or a function result is a complete number: the next digit
+starts a new entry, and the next operator uses it as the operand
+(`5 + MR x 2 =` with 7 in memory yields `24`). A value that is not a finite
+number shows as an overflow error.
 
 ## Exporting the tape
 

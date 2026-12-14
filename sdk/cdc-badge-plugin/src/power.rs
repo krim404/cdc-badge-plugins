@@ -32,9 +32,9 @@ pub enum PowerSource {
 /// \brief Read the active power source.
 /// \return The source as a [`PowerSource`] variant.
 pub fn power_source() -> PowerSource {
-    match unsafe { ffi::host_power_source() } {
-        1 => PowerSource::Battery,
-        2 => PowerSource::Usb,
+    match core::ffi::c_int::from(unsafe { ffi::host_power_source() }) {
+        ffi::POWER_SRC_BATTERY => PowerSource::Battery,
+        ffi::POWER_SRC_USB => PowerSource::Usb,
         _ => PowerSource::Unknown,
     }
 }
@@ -54,8 +54,10 @@ pub fn battery_critical() -> bool {
 /// \brief Hold or release a light-sleep inhibitor for this plugin.
 ///
 /// While held the badge will not enter light sleep, so a background plugin
-/// keeps ticking (e.g. to drive an LED animation). The inhibitor is keyed by
-/// the plugin id and released automatically when the plugin is unloaded.
+/// keeps ticking (e.g. to drive an LED animation). Needs the manifest
+/// capability `prevent_sleep`, without it the call does nothing; such a
+/// plugin holds the inhibitor from load on. The inhibitor is keyed by the
+/// plugin id and released automatically when the plugin is unloaded.
 /// \param on `true` to inhibit light sleep, `false` to release.
 pub fn set_sleep_inhibit(on: bool) {
     unsafe { ffi::host_set_sleep_inhibit(on as u32) }
@@ -75,12 +77,12 @@ pub enum ChargeStatus {
 /// \brief Read the current charge-controller state.
 /// \return The state as a [`ChargeStatus`] variant.
 pub fn charge_status() -> ChargeStatus {
-    match unsafe { ffi::host_charge_status() } {
-        0 => ChargeStatus::NotCharging,
-        1 => ChargeStatus::PreCharge,
-        2 => ChargeStatus::Fast,
-        3 => ChargeStatus::Done,
-        4 => ChargeStatus::Fault,
+    match core::ffi::c_int::from(unsafe { ffi::host_charge_status() }) {
+        ffi::CHARGE_NOT_CHARGING => ChargeStatus::NotCharging,
+        ffi::CHARGE_PRE_CHARGE => ChargeStatus::PreCharge,
+        ffi::CHARGE_FAST => ChargeStatus::Fast,
+        ffi::CHARGE_DONE => ChargeStatus::Done,
+        ffi::CHARGE_FAULT => ChargeStatus::Fault,
         _ => ChargeStatus::Unknown,
     }
 }

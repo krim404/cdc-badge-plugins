@@ -53,7 +53,8 @@ pub fn verbose(tag: &str, msg: &str) {
     log_with(ffi::LOG_LEVEL_VERBOSE, tag, msg);
 }
 
-/// \brief Write a labelled hex dump of a binary buffer at debug level.
+/// \brief Write a labelled hex dump of a binary buffer at info level; at most
+///        the first 256 bytes are printed.
 /// \param tag   Short module/area tag shown in the badge log.
 /// \param label Human-readable label printed before the dump.
 /// \param data  Bytes to dump.
@@ -73,5 +74,17 @@ pub fn hex(tag: &str, label: &str, data: &[u8]) {
             crate::slice_ptr(data),
             data.len(),
         );
+    }
+}
+
+/// \brief Log the error of `result` at warning level; `Ok` logs nothing.
+///
+/// For entry points such as `plugin_on_action`, which have no caller to hand
+/// an error to.
+/// \param tag    Short module/area tag shown in the badge log.
+/// \param result Outcome of the work the entry point did.
+pub fn if_err<T>(tag: &str, result: crate::Result<T>) {
+    if let Err(e) = result {
+        warn(tag, &alloc::format!("{e:?}"));
     }
 }

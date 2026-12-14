@@ -1,6 +1,7 @@
-//! Print-job wire format v1 — the transport framing used by both the network
-//! listener and the serial `PLUGIN CMD` channel. The payload type selects how
-//! the badge renders it; the badge always does the rendering/scaling.
+//! Print-job wire format v1: the framing of the network listener. The serial
+//! `PLUGIN CMD` channel takes plain text commands instead. The payload type
+//! selects how the badge renders it; the badge always does the
+//! rendering/scaling.
 //!
 //! ```text
 //! "PJ" u16 LE magic 0x4A50 | u8 type | u8 flags | u32 LE len | payload[len]
@@ -8,8 +9,6 @@
 //! type 1 = image PNG/JPEG     (badge scales+dithers to 384px)
 //! type 2 = raster (TP job body, already 384px 1bpp)
 //! ```
-
-#![allow(dead_code)]
 
 /// Magic "PJ" as a little-endian u16 ('P'=0x50, 'J'=0x4A).
 pub const MAGIC: u16 = 0x4A50;
@@ -23,7 +22,6 @@ pub const TYPE_RASTER: u8 = 2;
 /// A parsed print job referencing the payload bytes.
 pub struct Job<'a> {
     pub kind: u8,
-    pub flags: u8,
     pub payload: &'a [u8],
 }
 
@@ -37,17 +35,12 @@ pub fn parse(buf: &[u8]) -> Option<Job<'_>> {
         return None;
     }
     let kind = buf[2];
-    let flags = buf[3];
     let len = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
     // checked_add: an attacker-controlled len near u32::MAX would overflow
     // usize on wasm32 (and panic in builds with overflow checks).
     let end = PJ_HEADER_LEN.checked_add(len)?;
     let payload = buf.get(PJ_HEADER_LEN..end)?;
-    Some(Job {
-        kind,
-        flags,
-        payload,
-    })
+    Some(Job { kind, payload })
 }
 
 /// Build a PJ frame around a payload (used by tests and, symmetrically, the
@@ -73,13 +66,10 @@ mod tests {
         let j = parse(&f).unwrap();
         assert_eq!(j.kind, TYPE_TEXT);
         assert_eq!(j.payload, b"hello");
-    }
-
-    #[test]
-    fn magic_bytes_are_pj() {
-        let f = build(TYPE_IMAGE, &[1, 2, 3]);
-        assert_eq!(&f[0..2], b"PJ");
-        assert_eq!(parse(&f).unwrap().kind, TYPE_IMAGE);
+        assert_eq!(
+            parse(&build(TYPE_IMAGE, &[1, 2, 3])).unwrap().kind,
+            TYPE_IMAGE
+        );
     }
 
     #[test]

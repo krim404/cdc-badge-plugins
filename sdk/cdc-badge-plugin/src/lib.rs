@@ -11,12 +11,17 @@
 
 extern crate alloc;
 
-use core::ffi::c_int;
+use alloc::ffi::CString;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::cell::RefCell;
+use core::ffi::{c_char, c_int};
 
 /// \brief Major part of the host API level this SDK targets.
-pub const HOST_API_LEVEL_MAJOR: u16 = 0;
+pub const HOST_API_LEVEL_MAJOR: u16 = ffi::HOST_API_LEVEL_MAJOR as u16;
 /// \brief Minor part of the host API level this SDK targets.
-pub const HOST_API_LEVEL_MINOR: u16 = 8;
+pub const HOST_API_LEVEL_MINOR: u16 = ffi::HOST_API_LEVEL_MINOR as u16;
 
 /// \brief Unified error type for every fallible host API call.
 ///
@@ -110,6 +115,137 @@ pub(crate) fn slice_ptr<T>(s: &[T]) -> *const T {
     }
 }
 
+/// \brief A length for a host parameter declared `uint32_t`.
+/// \return `Err(Error::InvalidArg)` above `u32::MAX`.
+pub(crate) fn len_u32(len: usize) -> Result<u32> {
+    u32::try_from(len).map_err(|_| Error::InvalidArg)
+}
+
+/// \brief Mutable plugin state in a `static`.
+///
+/// A plugin instance runs on one thread, and the host calls into it only when
+/// none of its calls is running: view hooks, events and timers arrive after
+/// the running call returned. The one exception is
+/// [`feature::report_result`] for a job the plugin gave itself, which runs
+/// the status action at once. A borrow therefore lives within one call; a
+/// second `borrow_mut` while one is alive panics and traps the plugin.
+///
+/// ```ignore
+/// static COUNT: PluginCell<u32> = PluginCell::new(0);
+/// static NAMES: PluginCell<Vec<String>> = PluginCell::new(Vec::new());
+///
+/// COUNT.set(COUNT.get() + 1);
+/// NAMES.borrow_mut().push(name);
+/// ```
+pub struct PluginCell<T>(RefCell<T>);
+
+// SAFETY: a plugin instance runs on a single thread.
+unsafe impl<T> Sync for PluginCell<T> {}
+
+impl<T> PluginCell<T> {
+    /// \brief A cell holding `value`, usable in a `static`.
+    pub const fn new(value: T) -> Self {
+        Self(RefCell::new(value))
+    }
+
+    /// \brief Replace the value.
+    pub fn set(&self, value: T) {
+        *self.0.borrow_mut() = value;
+    }
+}
+
+impl<T: Copy> PluginCell<T> {
+    /// \brief A copy of the value.
+    pub fn get(&self) -> T {
+        *self.0.borrow()
+    }
+}
+
+impl<T> core::ops::Deref for PluginCell<T> {
+    type Target = RefCell<T>;
+
+    fn deref(&self) -> &RefCell<T> {
+        &self.0
+    }
+}
+
+/// \brief NUL-terminated copy of `text` for the host.
+/// \return `Err(Error::InvalidArg)` when `text` holds a NUL byte.
+pub(crate) fn cstring<T: AsRef<[u8]>>(text: T) -> Result<CString> {
+    CString::new(text.as_ref()).map_err(|_| Error::InvalidArg)
+}
+
+/// \brief Map `Err(Error::NotFound)` to `Ok(None)`.
+pub(crate) fn optional<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(Error::NotFound) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// \brief Let the host fill a zeroed buffer of `cap` bytes.
+/// \param f Receives the buffer and `cap`; returns the byte count the host
+///          wrote or a negative `HOST_ERR_*` code.
+/// \return The buffer cut to the reported count, never longer than `cap`.
+pub(crate) fn host_read(cap: usize, f: impl FnOnce(*mut u8, usize) -> c_int) -> Result<Vec<u8>> {
+    let mut buf = vec![0u8; cap];
+    let rc = f(buf.as_mut_ptr(), cap);
+    if rc < 0 {
+        return Err(Error::from_code(rc));
+    }
+    buf.truncate((rc as usize).min(cap));
+    Ok(buf)
+}
+
+/// \brief Let the host write a NUL-terminated string into a zeroed buffer of
+///        `cap` bytes.
+/// \param f Receives the buffer and `cap`; returns a negative `HOST_ERR_*`
+///          code on failure.
+/// \return The bytes before the first NUL.
+pub(crate) fn host_read_cstr(
+    cap: usize,
+    f: impl FnOnce(*mut c_char, usize) -> c_int,
+) -> Result<Vec<u8>> {
+    let mut buf = vec![0u8; cap];
+    let rc = f(buf.as_mut_ptr().cast(), cap);
+    if rc < 0 {
+        return Err(Error::from_code(rc));
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(cap);
+    buf.truncate(end);
+    Ok(buf)
+}
+
+/// \brief [`host_read_cstr`] for UTF-8 text.
+/// \return The text, `Err(Error::Generic)` when it is not UTF-8.
+pub(crate) fn host_read_str(
+    cap: usize,
+    f: impl FnOnce(*mut c_char, usize) -> c_int,
+) -> Result<String> {
+    String::from_utf8(host_read_cstr(cap, f)?).map_err(|_| Error::Generic)
+}
+
+/// \brief Names from a host list in which each name ends with `\n`.
+///
+/// A name that did not fit leaves a zero-filled hole before the next one;
+/// names that are not UTF-8 are skipped.
+pub(crate) fn split_names(list: &[u8]) -> Vec<String> {
+    list.split(|&b| b == b'\n')
+        .map(|s| s.iter().position(|&b| b != 0).map_or(&s[..0], |i| &s[i..]))
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| core::str::from_utf8(s).ok().map(String::from))
+        .collect()
+}
+
+/// \brief `n` all-zero C struct mirrors for the host to fill.
+pub(crate) fn zeroed_vec<T: ffi::Zeroable>(n: usize) -> Vec<T> {
+    // SAFETY: Zeroable types consist of integers and integer arrays only, for
+    // which all-zero bytes are a valid value.
+    (0..n).map(|_| unsafe { core::mem::zeroed() }).collect()
+}
+
+pub mod alarm;
 pub mod anim;
 pub mod ble;
 pub mod canvas;
@@ -149,6 +285,9 @@ pub mod usb;
 pub mod vcard;
 pub mod wifi;
 
+#[cfg(test)]
+mod tests;
+
 #[cfg(all(feature = "allocator", target_arch = "wasm32"))]
 #[global_allocator]
 static GLOBAL: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
@@ -156,11 +295,16 @@ static GLOBAL: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
 /// \brief Emit the `plugin_required_api_major` / `_minor` exports the
 ///        host reads at load time.
 ///
-/// Every plugin's `src/lib.rs` must invoke this exactly once at the top
-/// of the file.
+/// Every plugin must invoke this exactly once, in the module that defines its
+/// lifecycle exports. The build then fails unless that module defines the four
+/// required exports `plugin_init`, `plugin_deinit`, `plugin_on_enter` and
+/// `plugin_on_exit` as `extern "C" fn() -> i32`, the type the host checks at
+/// load (`sdk/plugin_lifecycle.h`).
 #[macro_export]
 macro_rules! plugin_main {
     () => {
+        const _: [extern "C" fn() -> i32; 4] =
+            [plugin_init, plugin_deinit, plugin_on_enter, plugin_on_exit];
         #[no_mangle]
         pub extern "C" fn plugin_required_api_major() -> u16 {
             $crate::HOST_API_LEVEL_MAJOR

@@ -3,8 +3,8 @@
   "version": "0.2.0",
   "author": "krim",
   "icon": "info",
-  "host_api_level_min": "0.8",
-  "linear_memory_kb": 256,
+  "host_api_level_min": "0.9",
+  "linear_memory_kb": 576,
   "i18n": {
     "default_language": "en",
     "meta": {
@@ -51,9 +51,12 @@
       "no_own":         { "en": "No own vCard set",     "de": "Keine eigene vCard gesetzt" },
       "scanning":       { "en": "Scanning...",          "de": "Suche..." },
       "connecting":     { "en": "Connecting...",        "de": "Verbinde..." },
+      "printer_picked": { "en": "Printer:",             "de": "Drucker:" },
       "printing":       { "en": "Printing...",          "de": "Drucke..." },
       "printed":        { "en": "Printed!",             "de": "Gedruckt!" },
       "print_failed":   { "en": "Print failed",         "de": "Druck fehlgeschlagen" },
+      "m_cancel":       { "en": "Cancel print",         "de": "Druck abbrechen" },
+      "print_cancelled":{ "en": "Print cancelled",      "de": "Druck abgebrochen" },
       "connect_failed": { "en": "Connect failed",       "de": "Verbindung fehlgeschlagen" },
       "scan_failed":    { "en": "Scan failed",          "de": "Suche fehlgeschlagen" },
       "compose_failed": { "en": "Rendering failed",     "de": "Rendern fehlgeschlagen" },
@@ -85,7 +88,7 @@
     "autoload": true,
     "message_types": ["image/jpeg"],
     "provides": ["thermo_print"],
-    "nvs_namespace": "plg_printer"
+    "nvs_namespace": "plg_thermo_prin"
   },
   "prerequisites": {}
 }

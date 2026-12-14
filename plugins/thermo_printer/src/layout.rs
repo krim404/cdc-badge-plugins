@@ -2,8 +2,6 @@
 //! function (host font measurement on the badge, a character count in tests)
 //! and vCard-to-print-lines extraction.
 
-#![allow(dead_code)]
-
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -62,7 +60,8 @@ pub type PageLine = (bool, String);
 /// Lay out one page from `lines`: each source line is wrapped with
 /// `wrap(headline, text)` and advances `y` by `line_h(headline)` per wrapped
 /// row, until `max_rows` is reached. Consumed source lines are drained. Blank
-/// source lines occupy one row and are consumed even at the page bottom. A
+/// source lines occupy one row; at the page bottom, where no row is left, they
+/// are consumed without a row, so the page never grows past `max_rows`. A
 /// source line that does not fit on an otherwise empty page is split: the rows
 /// that fit are emitted and the remainder stays queued as the new first line,
 /// so every call makes progress. Returns the page rows and the final `y`.
@@ -81,8 +80,10 @@ pub fn paginate(
         let h = line_h(headline).max(1);
         let wrapped = wrap(headline, &line.text);
         if wrapped.is_empty() {
-            page.push((headline, String::new()));
-            y += h;
+            if y + h <= max_rows {
+                page.push((headline, String::new()));
+                y += h;
+            }
             consumed += 1;
             continue;
         }
@@ -201,6 +202,12 @@ mod tests {
     }
 
     #[test]
+    fn wrap_glyph_wider_than_the_line_takes_one_line_each() {
+        let lines = wrap_text("abc", 5, &m6);
+        assert_eq!(lines, vec!["a", "b", "c"]);
+    }
+
+    #[test]
     fn wrap_empty_input() {
         assert!(wrap_text("", 100, &m6).is_empty());
     }
@@ -283,15 +290,38 @@ mod tests {
     #[test]
     fn paginate_blank_line_consumed_at_bottom() {
         let mut lines = src(&["aa", "", "bb"]);
-        // The blank line is consumed on the full page; "bb" waits.
-        let (page, _) = paginate(&mut lines, 0, 10, &|_| 10, &wrap6);
-        assert_eq!(page.len(), 2);
-        assert_eq!(page[1].1, "");
+        // The blank line is consumed on the full page without a row; "bb" waits.
+        let (page, y) = paginate(&mut lines, 0, 10, &|_| 10, &wrap6);
+        assert_eq!(page.len(), 1);
+        assert_eq!(y, 10);
         assert_eq!(lines.len(), 1);
         let (page, _) = paginate(&mut lines, 0, 10, &|_| 10, &wrap6);
         assert_eq!(page.len(), 1);
         assert_eq!(page[0].1, "bb");
         assert!(lines.is_empty());
+    }
+
+    #[test]
+    fn paginate_blank_runs_never_exceed_the_page() {
+        let mut texts = alloc::vec!["aa"; 1];
+        texts.extend(core::iter::repeat_n("", 200));
+        texts.push("bb");
+        let mut lines = src(&texts);
+        let (page, y) = paginate(&mut lines, 0, 100, &|_| 10, &wrap6);
+        assert!(y <= 100);
+        assert_eq!(page.len(), 10);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "bb");
+    }
+
+    #[test]
+    fn paginate_row_taller_than_the_page_still_makes_progress() {
+        let mut lines = src(&["abcdefghijklmnop"]);
+        let (page, _) = paginate(&mut lines, 0, 5, &|_| 10, &wrap6);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].1, "abcdefghij");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "klmnop");
     }
 
     #[test]

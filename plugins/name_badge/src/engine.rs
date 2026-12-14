@@ -2,10 +2,10 @@
 //! \brief Effect engine: id map, auto-rotation, switch procedure and the
 //!        routing of tween/sprite completion actions to the active effect.
 
-use crate::cell::PluginCell;
 use crate::fx;
 use crate::namefit::{self, FxContext};
-use cdc_badge_plugin::{anim, canvas};
+use cdc_badge_plugin::PluginCell;
+use cdc_badge_plugin::{anim, canvas, Error, Result};
 
 pub const FX_COUNT: u32 = 8;
 
@@ -38,38 +38,41 @@ static FX_STARTED_MS: PluginCell<u64> = PluginCell::new(0);
 
 /// Tear down whatever ran before and start effect `fx` with a full refresh
 /// (the ghosting reset between effects).
-pub fn switch_effect(fx: u32, now_ms: u64) {
+pub fn switch_effect(fx: u32, now_ms: u64) -> Result<()> {
     let fx = fx % FX_COUNT;
     // Cancel all tweens first: the SDK guarantees no completion actions fire,
     // so nothing stale arrives while the new effect is being recorded.
-    anim::cancel(0).ok();
+    // NotFound: no tween was running.
+    match anim::cancel(0) {
+        Ok(()) | Err(Error::NotFound) => {}
+        Err(e) => return Err(e),
+    }
     // Drops the display list, all elements and all sprites.
-    canvas::clear();
+    canvas::clear()?;
     // Plugin-global resources not covered by canvas::clear.
     fx::typewriter::release_measure();
     CURRENT_FX.set(fx);
     FX_STARTED_MS.set(now_ms);
     let ctx = namefit::CTX.get();
-    dispatch_enter(fx, &ctx, now_ms);
-    canvas::commit(true);
+    dispatch_enter(fx, &ctx, now_ms)?;
+    canvas::commit(true)
 }
 
-pub fn next_effect(now_ms: u64) {
-    switch_effect(CURRENT_FX.get() + 1, now_ms);
+pub fn next_effect(now_ms: u64) -> Result<()> {
+    switch_effect(CURRENT_FX.get() + 1, now_ms)
 }
 
-pub fn prev_effect(now_ms: u64) {
-    switch_effect(CURRENT_FX.get() + FX_COUNT - 1, now_ms);
+pub fn prev_effect(now_ms: u64) -> Result<()> {
+    switch_effect(CURRENT_FX.get() + FX_COUNT - 1, now_ms)
 }
 
 /// Called from `plugin_on_tick`: rotates when the dwell elapsed, otherwise
 /// forwards the tick (each effect throttles itself).
-pub fn tick(now_ms: u64) {
+pub fn tick(now_ms: u64) -> Result<()> {
     let fx = CURRENT_FX.get();
     let dwell = FX_DURATION_MS[fx as usize];
     if AUTO_ROTATE.get() && now_ms.saturating_sub(FX_STARTED_MS.get()) >= dwell {
-        switch_effect(fx + 1, now_ms);
-        return;
+        return switch_effect(fx + 1, now_ms);
     }
     let ctx = namefit::CTX.get();
     match fx {
@@ -85,13 +88,13 @@ pub fn tick(now_ms: u64) {
 }
 
 /// Route an effect-range action to the CURRENT effect only.
-pub fn on_action(action_id: u32) {
+pub fn on_action(action_id: u32) -> Result<()> {
     if action_id < FX_ACTION_BASE {
-        return;
+        return Ok(());
     }
     let fx = (action_id - FX_ACTION_BASE) / FX_ACTION_STRIDE;
     if fx != CURRENT_FX.get() {
-        return; // stale completion from a previous effect
+        return Ok(()); // stale completion from a previous effect
     }
     let ctx = namefit::CTX.get();
     match fx {
@@ -106,7 +109,7 @@ pub fn on_action(action_id: u32) {
     }
 }
 
-fn dispatch_enter(fx: u32, ctx: &FxContext, now_ms: u64) {
+fn dispatch_enter(fx: u32, ctx: &FxContext, now_ms: u64) -> Result<()> {
     match fx {
         0 => fx::entrance::enter(ctx, now_ms),
         1 => fx::typewriter::enter(ctx, now_ms),

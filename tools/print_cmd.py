@@ -44,6 +44,11 @@ DEFAULT_TCP_PORT = 9100
 PRINT_WIDTH = 384
 UPLOAD_CHUNK = 256
 SERIAL_BAUD = 115200
+# PLUGIN CMD framing: reply lines start with "| ", the last line is the status
+# ("OK", "OK truncated", "ERR ...").
+REPLY_PREFIX = "| "
+CMD_TIMEOUT_S = 5.0
+AUTH_TIMEOUT_S = 5.0
 
 
 class ClientError(Exception):
@@ -190,18 +195,48 @@ def detect_serial():
     return None
 
 
-def wait_response(s, deadline_s: float) -> str:
-    """Collect serial output until an OK/ERR line shows up or time runs out."""
+def status_line(text: str):
+    """The first complete line of `text` that is an OK or ERR status, else None."""
+    for raw in text[:text.rfind("\n") + 1].splitlines():
+        line = raw.strip().lstrip(">").strip()
+        if line == "OK" or line.startswith(("OK ", "OK:", "ERR")):
+            return line
+    return None
+
+
+def wait_response(s, deadline_s: float):
+    """Collect serial output until an OK/ERR status line shows up or time runs
+    out; return that status line, or None."""
     got = ""
     end = time.monotonic() + deadline_s
     while time.monotonic() < end:
         chunk = s.read_all().decode(errors="replace")
         if chunk:
             got += chunk
-            if "OK" in got or "ERR" in got:
-                break
+            status = status_line(got)
+            if status:
+                return status
         time.sleep(0.1)
-    return got
+    return None
+
+
+def plugin_cmd(s, args: str) -> int:
+    """Send `PLUGIN CMD thermo_printer <args>`, print the plugin's reply lines
+    and the status line; 0 for an OK status, 1 for an ERR status."""
+    s.reset_input_buffer()
+    s.write(f"PLUGIN CMD thermo_printer {args}\r\n".encode())
+    end = time.monotonic() + CMD_TIMEOUT_S
+    while time.monotonic() < end:
+        line = s.readline().decode(errors="replace").rstrip("\r\n")
+        if line.startswith(REPLY_PREFIX):
+            print(line[len(REPLY_PREFIX):])
+        elif line == "OK" or line.startswith("OK "):
+            print(line)
+            return 0
+        elif line.startswith("ERR"):
+            print(line, file=sys.stderr)
+            return 1
+    raise ClientError("no status line from the badge")
 
 
 def send_serial(port, pin, kind, payload) -> int:
@@ -221,15 +256,12 @@ def send_serial(port, pin, kind, payload) -> int:
         time.sleep(0.3)
         s.reset_input_buffer()
 
-        def line(cmd):
-            s.write(cmd.encode() + b"\r\n")
-            time.sleep(0.4)
-            return s.read_all().decode(errors="replace")
-
         if pin:
-            resp = line(f"AUTH {pin}")
-            if "ERR" in resp:
-                raise ClientError(f"AUTH rejected: {resp.strip()}")
+            s.write(f"AUTH {pin}\r\n".encode())
+            status = wait_response(s, AUTH_TIMEOUT_S)
+            # A build without secure serial answers "ERROR: Unknown command".
+            if not status or not (status.startswith("OK") or "Unknown command" in status):
+                raise ClientError(f"AUTH rejected: {status or '(no response)'}")
 
         if kind == TYPE_TEXT:
             # Text rides the line-based command channel directly. Newlines are
@@ -238,15 +270,15 @@ def send_serial(port, pin, kind, payload) -> int:
                     .replace("\r", " ").replace("\n", " ").strip())
             if not text:
                 raise ClientError("empty text after flattening newlines", 2)
-            resp = line(f"PLUGIN CMD thermo_printer text {text}")
-            print(resp.strip())
-            return 1 if "ERR" in resp else 0
+            return plugin_cmd(s, f"text {text}")
 
         # Image: stage into the plugin's vFAT folder, then print it.
         name = "netjob.png"
         s.reset_input_buffer()
         crc = binascii.crc32(payload) & 0xFFFFFFFF
-        s.write(f"VFAT RECEIVE {name} {len(payload)} {crc:08x}\r\n".encode())
+        # A single "\n": the badge runs the line at the first line break and
+        # takes every following byte as file data.
+        s.write(f"VFAT RECEIVE {name} {len(payload)} {crc:08x}\n".encode())
         time.sleep(0.5)
         ready = s.read_all().decode(errors="replace")
         if "READY" not in ready:
@@ -257,11 +289,9 @@ def send_serial(port, pin, kind, payload) -> int:
         # The badge answers "OK <total_bytes>" after verifying the stream CRC
         # (or "ERR ..."); FAT writes on large images take a while.
         done = wait_response(s, 3.0 + len(payload) / 8192.0)
-        if "OK" not in done:
-            raise ClientError(f"upload failed: {done.strip() or '(no response)'}")
-        resp = line(f"PLUGIN CMD thermo_printer file {name}")
-        print(resp.strip())
-        return 1 if "ERR" in resp else 0
+        if not done or not done.startswith("OK"):
+            raise ClientError(f"upload failed: {done or '(no response)'}")
+        return plugin_cmd(s, f"file {name}")
     finally:
         s.close()
 

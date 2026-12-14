@@ -8,6 +8,9 @@
 //!       12: rows[height][stride], MSB-first, set bit = black
 //! ```
 //!
+//! `width_px` must fit the stride; the printer prints the first 48 bytes
+//! (384 px) of every row whatever the width says.
+//!
 //! A job may instead carry plain text, which this plugin word-wraps and
 //! paginates itself:
 //!
@@ -16,8 +19,7 @@
 //!        4: UTF-8 text
 //! ```
 
-#![allow(dead_code)]
-
+#[cfg(test)]
 use alloc::vec::Vec;
 
 /// Job magic ("TP" as little-endian u16).
@@ -37,13 +39,13 @@ pub const TEXT_HEADER_LEN: usize = 4;
 
 /// A parsed thermo_print job referencing the payload's row data.
 pub struct Job<'a> {
-    pub width_px: u16,
     pub height_px: u16,
     pub stride_bytes: u16,
     pub rows: &'a [u8],
 }
 
 /// Build a job payload from a packed raster.
+#[cfg(test)]
 pub fn build(width_px: u16, height_px: u16, stride_bytes: u16, rows: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(HEADER_LEN + rows.len());
     out.extend_from_slice(&MAGIC.to_le_bytes());
@@ -78,7 +80,6 @@ pub fn parse(payload: &[u8]) -> Option<Job<'_>> {
     let need = stride_bytes as usize * height_px as usize;
     let rows = payload.get(HEADER_LEN..HEADER_LEN + need)?;
     Some(Job {
-        width_px,
         height_px,
         stride_bytes,
         rows,
@@ -86,6 +87,7 @@ pub fn parse(payload: &[u8]) -> Option<Job<'_>> {
 }
 
 /// Build a text-job payload.
+#[cfg(test)]
 pub fn build_text(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(TEXT_HEADER_LEN + text.len());
     out.extend_from_slice(&TEXT_MAGIC.to_le_bytes());
@@ -116,7 +118,6 @@ mod tests {
         let rows = [0xF0u8; 48 * 3];
         let payload = build(384, 3, 48, &rows);
         let job = parse(&payload).expect("valid payload");
-        assert_eq!(job.width_px, 384);
         assert_eq!(job.height_px, 3);
         assert_eq!(job.stride_bytes, 48);
         assert_eq!(job.rows, &rows);
@@ -150,10 +151,17 @@ mod tests {
     }
 
     #[test]
+    fn rejects_payload_shorter_than_the_header() {
+        let p = build(384, 1, 48, &[0u8; 48]);
+        for len in 0..HEADER_LEN {
+            assert!(parse(&p[..len]).is_none());
+        }
+    }
+
+    #[test]
     fn narrow_raster_ok() {
         let p = build(100, 2, 13, &[0u8; 26]);
         let job = parse(&p).expect("narrow raster valid");
-        assert_eq!(job.width_px, 100);
         assert_eq!(job.stride_bytes, 13);
     }
 

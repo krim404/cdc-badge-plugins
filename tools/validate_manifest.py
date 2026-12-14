@@ -1,7 +1,17 @@
 #!/usr/bin/env python3
-"""Validate a plugin meta.json against the schema.
+"""Validate a plugin meta.json against the rules the firmware applies.
 
 Run as: python tools/validate_manifest.py examples/hello_world/meta.json
+
+The firmware reads a manifest with PluginManifest::parse and checks it with
+CapabilityChecker::validate. This tool rejects every manifest the firmware
+rejects. On top of that it requires a semver version and i18n.meta.name for
+the catalog and rejects unknown capability names, which the firmware ignores.
+Limits the firmware publishes in sdk/host_api.h are read from there.
+
+With --wasm it also checks that the built module's initial linear memory fits
+linear_memory_kb, as the firmware does at load:
+  python tools/validate_manifest.py --wasm dist/hello_world.wasm dist/hello_world.meta.json
 """
 
 import argparse
@@ -9,25 +19,84 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import Optional
+
+HOST_API_HEADER = Path(__file__).resolve().parent.parent / "sdk" / "host_api.h"
 
 
-REQUIRED_FIELDS = ["id", "version", "host_api_level_min", "linear_memory_kb"]
-ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
-VERSION_PATTERN = re.compile(r"^\d+\.\d+\.\d+$")
-API_LEVEL_PATTERN = re.compile(r"^\d+\.\d+$")
+def header_define(name: str) -> int:
+    match = re.search(rf"^#define\s+{name}\s+(\d+)\b", HOST_API_HEADER.read_text(), re.M)
+    if not match:
+        raise SystemExit(f"{HOST_API_HEADER}: no #define {name}")
+    return int(match.group(1))
+
+
+HOST_API_LEVEL_MAJOR = header_define("HOST_API_LEVEL_MAJOR")
+HOST_API_LEVEL_MINOR = header_define("HOST_API_LEVEL_MINOR")
+RMEM_NAME_MAX = header_define("HOST_RMEM_NAME_MAX")
+ECC_NAME_MAX = header_define("HOST_ECC_NAME_MAX")
+
+REQUIRED_STRINGS = ("id", "version", "host_api_level_min")
+OPTIONAL_STRINGS = ("author", "icon")
+ID_PATTERN = re.compile(r"[a-z][a-z0-9_]{1,31}")
+VERSION_PATTERN = re.compile(r"\d+\.\d+\.\d+")
+API_LEVEL_PATTERN = re.compile(r"(\d{1,5})\.(\d{1,5})")
+UINT8_MAX = 0xFF
+UINT16_MAX = 0xFFFF
+INT32_MIN, INT32_MAX = -(2**31), 2**31 - 1
+
+# CapabilityChecker.cpp LINEAR_MEMORY_MIN_KB / LINEAR_MEMORY_MAX_KB and the
+# PluginManifest.h default. The firmware rounds the value up to whole 64 KB
+# pages and caps the plugin's linear memory with it.
+LINEAR_MEMORY_MIN_KB = 16
+LINEAR_MEMORY_MAX_KB = 4096
+LINEAR_MEMORY_DEFAULT_KB = 64
+WASM_PAGE_KB = 64
+WASM_SECTION_IMPORT = 2
+WASM_SECTION_MEMORY = 5
+WASM_IMPORT_FUNC = 0
+WASM_IMPORT_TABLE = 1
+WASM_IMPORT_MEMORY = 2
+WASM_LIMITS_HAS_MAX = 0x01
+
+# Prerequisites the firmware checks (Prerequisites.cpp); any other name stops the start.
 KNOWN_PREREQUISITES = {
-    "wifi_connected", "ble_active", "network_reachable", "time_synced",
-    "secure_element_ready", "battery_min", "not_charging", "usb_connected",
-    "min_free_psram", "min_free_dram", "unlocked", "module_loaded", "feature_flag",
+    "wifi_connected", "time_synced", "battery_min", "usb_connected",
+    "not_charging", "min_free_psram", "min_free_dram", "unlocked",
 }
+ON_FAIL_VALUES = {"abort", "warn", "callback"}
 
-KNOWN_CAPABILITIES = {
-    "wifi", "ble", "http", "socket", "rmem", "ecc", "ble_service_uuids",
-    "message_types", "nvs_namespace", "display_lowlevel", "ui_exclusive",
-    "usb_cdc", "gpio_pins", "pwm_pins", "adc_pins", "i2c_bus", "sao", "grove",
-    "pixel_strip", "background", "autoload", "prevent_sleep", "vfat",
-    "vcard", "provides", "net_listen",
+# Plugin pin whitelist of the firmware (PluginGpioPolicy.h). 43/44 are UART0,
+# usable while the firmware runs without a UART console.
+ALLOWED_PINS = {2, 3, 4, 5, 6, 7, 9, 14, 15, 16, 40, 43, 44}
+PIN_FIELDS = ("gpio_pins", "pwm_pins", "adc_pins")
+# I2C bus 0 is the internal charger and IO expander bus (CapabilityChecker.cpp).
+RESERVED_I2C_BUS = 0
+
+NVS_PREFIX = "plg_"
+NVS_NAMESPACE_MAX_LEN = 15
+NVS_NAMESPACE_PATTERN = re.compile(r"[a-z0-9_]+")
+
+UUID128_PATTERN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+# ExtFeatureName.h: names of 1-32 chars, at most EXT_FEATURE_MAX_PER_PLUGIN entries.
+FEATURE_NAME_PATTERN = re.compile(r"[a-z][a-z0-9_]{0,31}")
+FEATURE_MAX_PER_PLUGIN = 4
+
+BOOL_CAPABILITIES = {
+    "wifi", "ble", "http", "socket", "ui_exclusive", "display_lowlevel", "sao",
+    "grove", "pixel_strip", "background", "usb_cdc", "prevent_sleep", "autoload",
+    "vfat", "vcard", "net_listen", "alarm",
 }
+STRING_LIST_CAPABILITIES = {"rmem", "ecc", "ble_service_uuids", "message_types", "provides"}
+INT_LIST_CAPABILITIES = {"gpio_pins", "pwm_pins", "adc_pins", "i2c_bus"}
+KNOWN_CAPABILITIES = (
+    BOOL_CAPABILITIES | STRING_LIST_CAPABILITIES | INT_LIST_CAPABILITIES | {"nvs_namespace"}
+)
+
+
+class ManifestError(Exception):
+    pass
 
 
 def fail(path: Path, msg: str) -> None:
@@ -35,59 +104,252 @@ def fail(path: Path, msg: str) -> None:
     raise SystemExit(1)
 
 
-def validate(path: Path) -> None:
-    with path.open("r", encoding="utf-8") as f:
-        manifest = json.load(f)
+def reject_duplicates(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ManifestError(f"key '{key}' appears twice in one object")
+        obj[key] = value
+    return obj
 
-    for field in REQUIRED_FIELDS:
-        if field not in manifest:
-            fail(path, f"missing required field '{field}'")
 
-    if not ID_PATTERN.match(manifest["id"]):
-        fail(path, f"id '{manifest['id']}' must match {ID_PATTERN.pattern}")
+def reject_constant(name: str):
+    raise ManifestError(f"'{name}' is not valid JSON")
 
-    if not VERSION_PATTERN.match(manifest["version"]):
-        fail(path, f"version must be semver MAJOR.MINOR.PATCH, got '{manifest['version']}'")
 
-    if not API_LEVEL_PATTERN.match(manifest["host_api_level_min"]):
-        fail(path, "host_api_level_min must be MAJOR.MINOR")
+def is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
-    lm = manifest["linear_memory_kb"]
-    if not isinstance(lm, int) or lm < 16 or lm > 1024:
-        fail(path, f"linear_memory_kb must be int in [16, 1024], got {lm}")
 
-    for name in manifest.get("prerequisites", {}):
-        if name not in KNOWN_PREREQUISITES:
-            fail(path, f"unknown prerequisite '{name}'")
+def is_object(value) -> bool:
+    return isinstance(value, dict)
 
-    for name in manifest.get("capabilities", {}):
+
+def check_string_list(field: str, values, pattern=None, max_len=None) -> None:
+    if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+        raise ManifestError(f"{field} must be a list of strings")
+    for v in values:
+        if max_len is not None and not 1 <= len(v) <= max_len:
+            raise ManifestError(f"{field} name '{v}' must be 1-{max_len} chars")
+        if pattern is not None and not pattern.fullmatch(v):
+            raise ManifestError(f"{field} entry '{v}' must match {pattern.pattern}")
+
+
+def check_api_level(level: str) -> None:
+    match = API_LEVEL_PATTERN.fullmatch(level)
+    if not match or any(int(part) > UINT16_MAX for part in match.groups()):
+        raise ManifestError("host_api_level_min must be MAJOR.MINOR")
+    major, minor = (int(part) for part in match.groups())
+    if major != HOST_API_LEVEL_MAJOR or minor > HOST_API_LEVEL_MINOR:
+        raise ManifestError(f"host_api_level_min {level} is not provided by host API "
+                            f"{HOST_API_LEVEL_MAJOR}.{HOST_API_LEVEL_MINOR}")
+
+
+def check_i18n(i18n) -> None:
+    if not is_object(i18n):
+        raise ManifestError("i18n must be an object")
+    if not isinstance(i18n.get("default_language", ""), str):
+        raise ManifestError("i18n.default_language must be a string")
+    for section in ("meta", "strings"):
+        entries = i18n.get(section, {})
+        if not is_object(entries):
+            raise ManifestError(f"i18n.{section} must be an object")
+        for key, by_lang in entries.items():
+            if not is_object(by_lang) or not all(isinstance(t, str) for t in by_lang.values()):
+                raise ManifestError(f"i18n.{section}.{key} must map languages to strings")
+    if "name" not in i18n.get("meta", {}):
+        raise ManifestError("i18n.meta.name is required")
+
+
+def check_capabilities(manifest_id: str, caps) -> None:
+    if not is_object(caps):
+        raise ManifestError("capabilities must be an object")
+
+    for name, value in caps.items():
         if name not in KNOWN_CAPABILITIES:
-            fail(path, f"unknown capability '{name}'")
+            raise ManifestError(f"unknown capability '{name}'")
+        if name in BOOL_CAPABILITIES and not isinstance(value, bool):
+            raise ManifestError(f"capability '{name}' must be true or false")
+        if name in INT_LIST_CAPABILITIES and not (
+            isinstance(value, list) and all(is_int(v) and 0 <= v <= UINT8_MAX for v in value)
+        ):
+            raise ManifestError(f"{name} must be a list of integers 0-{UINT8_MAX}")
 
-    ns = manifest.get("capabilities", {}).get("nvs_namespace")
-    if ns is not None:
-        if len(ns) > 15:
-            fail(path, f"nvs_namespace '{ns}' exceeds 15 chars (NVS hard limit)")
-        if not (ns.startswith("plg_") or ns.startswith("plugin_")):
-            fail(path, f"nvs_namespace '{ns}' must start with 'plg_' or 'plugin_' "
-                       f"to isolate plugin storage from system NVS (wifi creds, etc.)")
-        if not all(c.islower() or c.isdigit() or c == "_" for c in ns):
-            fail(path, f"nvs_namespace '{ns}' must be [a-z0-9_] only")
+    check_string_list("rmem", caps.get("rmem", []), max_len=RMEM_NAME_MAX)
+    check_string_list("ecc", caps.get("ecc", []), max_len=ECC_NAME_MAX)
+    check_string_list("ble_service_uuids", caps.get("ble_service_uuids", []), UUID128_PATTERN)
+    check_string_list("message_types", caps.get("message_types", []))
+    provides = caps.get("provides", [])
+    check_string_list("provides", provides, FEATURE_NAME_PATTERN)
+    if len(provides) > FEATURE_MAX_PER_PLUGIN:
+        raise ManifestError(f"provides exceeds {FEATURE_MAX_PER_PLUGIN} entries")
 
-    i18n = manifest.get("i18n", {})
-    meta = i18n.get("meta", {})
-    if "name" not in meta:
-        fail(path, "i18n.meta.name is required")
+    for field in PIN_FIELDS:
+        for pin in caps.get(field, []):
+            if pin not in ALLOWED_PINS:
+                raise ManifestError(f"{field}: GPIO {pin} is not on the plugin pin whitelist "
+                                    f"{sorted(ALLOWED_PINS)}")
+    if RESERVED_I2C_BUS in caps.get("i2c_bus", []):
+        raise ManifestError(f"I2C bus {RESERVED_I2C_BUS} is reserved for internal hardware")
 
+    if caps.get("pixel_strip") and not (
+        caps.get("grove") or caps.get("sao") or any(caps.get(f) for f in PIN_FIELDS)
+    ):
+        raise ManifestError("pixel_strip needs a granted data pin: 'grove', 'sao' or a pin list")
+
+    ns = caps.get("nvs_namespace", "")
+    if not isinstance(ns, str):
+        raise ManifestError("nvs_namespace must be a string")
+    if ns:
+        prefix = (NVS_PREFIX + manifest_id)[:NVS_NAMESPACE_MAX_LEN]
+        if len(ns) > NVS_NAMESPACE_MAX_LEN:
+            raise ManifestError(f"nvs_namespace '{ns}' exceeds {NVS_NAMESPACE_MAX_LEN} chars "
+                                "(NVS hard limit)")
+        if not ns.startswith(prefix):
+            raise ManifestError(f"nvs_namespace '{ns}' must start with '{prefix}' "
+                                f"('{NVS_PREFIX}<id>' cut to {NVS_NAMESPACE_MAX_LEN} chars)")
+        if not NVS_NAMESPACE_PATTERN.fullmatch(ns):
+            raise ManifestError(f"nvs_namespace '{ns}' must be [a-z0-9_] only")
+    elif caps.get("rmem"):
+        raise ManifestError("rmem needs nvs_namespace")
+
+
+def check_prerequisites(prereqs, caps) -> None:
+    if not is_object(prereqs):
+        raise ManifestError("prerequisites must be an object")
+    for name, spec in prereqs.items():
+        if name not in KNOWN_PREREQUISITES:
+            raise ManifestError(f"unknown prerequisite '{name}'")
+        if not is_object(spec):
+            raise ManifestError(f"prerequisite '{name}' must be an object")
+        for key, value in spec.items():
+            if not (isinstance(value, (str, bool))
+                    or (is_int(value) and INT32_MIN <= value <= INT32_MAX)):
+                raise ManifestError(f"prerequisite '{name}': '{key}' must be a string, "
+                                    "a boolean or a 32-bit integer")
+        on_fail = spec.get("on_fail", "abort")
+        if on_fail not in ON_FAIL_VALUES:
+            raise ManifestError(f"prerequisite '{name}': on_fail must be one of "
+                                f"{sorted(ON_FAIL_VALUES)}, got '{on_fail}'")
+        if name == "wifi_connected" and not caps.get("wifi"):
+            raise ManifestError("prerequisite 'wifi_connected' needs capability 'wifi'")
+
+
+def check_manifest(manifest) -> None:
+    if not is_object(manifest):
+        raise ManifestError("manifest must be a JSON object")
+
+    for field in REQUIRED_STRINGS:
+        if not isinstance(manifest.get(field), str) or not manifest[field]:
+            raise ManifestError(f"'{field}' must be a non-empty string")
+    for field in OPTIONAL_STRINGS:
+        if not isinstance(manifest.get(field, ""), str):
+            raise ManifestError(f"'{field}' must be a string")
+
+    if not ID_PATTERN.fullmatch(manifest["id"]):
+        raise ManifestError(f"id '{manifest['id']}' must match {ID_PATTERN.pattern}")
+    if not VERSION_PATTERN.fullmatch(manifest["version"]):
+        raise ManifestError(f"version must be semver MAJOR.MINOR.PATCH, got '{manifest['version']}'")
+    check_api_level(manifest["host_api_level_min"])
+
+    lm = manifest.get("linear_memory_kb", LINEAR_MEMORY_DEFAULT_KB)
+    if not is_int(lm) or not LINEAR_MEMORY_MIN_KB <= lm <= LINEAR_MEMORY_MAX_KB:
+        raise ManifestError(f"linear_memory_kb must be an integer in "
+                            f"[{LINEAR_MEMORY_MIN_KB}, {LINEAR_MEMORY_MAX_KB}], got {lm!r}")
+
+    check_i18n(manifest.get("i18n", {}))
+    caps = manifest.get("capabilities", {})
+    check_capabilities(manifest["id"], caps)
+    check_prerequisites(manifest.get("prerequisites", {}), caps)
+
+
+def read_leb_u32(data: bytes, pos: int) -> tuple[int, int]:
+    value = shift = 0
+    while True:
+        if pos >= len(data) or shift > 28:
+            raise ManifestError("wasm: truncated or overlong LEB128")
+        byte = data[pos]
+        pos += 1
+        value |= (byte & 0x7F) << shift
+        shift += 7
+        if not byte & 0x80:
+            return value, pos
+
+
+def skip_name(data: bytes, pos: int) -> int:
+    length, pos = read_leb_u32(data, pos)
+    return pos + length
+
+
+def skip_limits(data: bytes, pos: int) -> int:
+    flags = data[pos]
+    pos = read_leb_u32(data, pos + 1)[1]
+    return read_leb_u32(data, pos)[1] if flags & WASM_LIMITS_HAS_MAX else pos
+
+
+def wasm_initial_memory_pages(data: bytes) -> int:
+    """Initial pages of memory 0, defined or imported; 0 without a memory."""
+    if data[:4] != b"\0asm":
+        raise ManifestError("wasm: bad magic")
+    pos = 8
+    while pos < len(data):
+        section = data[pos]
+        size, pos = read_leb_u32(data, pos + 1)
+        end = pos + size
+        if section == WASM_SECTION_MEMORY:
+            count, pos = read_leb_u32(data, pos)
+            if count:
+                return read_leb_u32(data, pos + 1)[0]
+        elif section == WASM_SECTION_IMPORT:
+            count, pos = read_leb_u32(data, pos)
+            for _ in range(count):
+                pos = skip_name(data, skip_name(data, pos))
+                kind = data[pos]
+                if kind == WASM_IMPORT_MEMORY:
+                    return read_leb_u32(data, pos + 2)[0]
+                if kind == WASM_IMPORT_FUNC:
+                    pos = read_leb_u32(data, pos + 1)[1]
+                elif kind == WASM_IMPORT_TABLE:
+                    pos = skip_limits(data, pos + 2)
+                else:
+                    pos += 3  # global: value type and mutability
+        pos = end
+    return 0
+
+
+def check_wasm_memory(manifest, wasm: bytes) -> None:
+    """The firmware refuses a module whose initial memory exceeds the cap."""
+    lm = manifest.get("linear_memory_kb", LINEAR_MEMORY_DEFAULT_KB)
+    cap_pages = -(-lm // WASM_PAGE_KB)
+    initial_pages = wasm_initial_memory_pages(wasm)
+    if initial_pages > cap_pages:
+        raise ManifestError(f"wasm starts with {initial_pages * WASM_PAGE_KB} KB linear memory, "
+                            f"linear_memory_kb {lm} allows {cap_pages * WASM_PAGE_KB} KB")
+
+
+def validate(path: Path, wasm_path: Optional[Path] = None) -> None:
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            manifest = json.load(f, object_pairs_hook=reject_duplicates,
+                                 parse_constant=reject_constant)
+        check_manifest(manifest)
+        if wasm_path is not None:
+            check_wasm_memory(manifest, wasm_path.read_bytes())
+    except (ManifestError, ValueError, OSError, IndexError) as e:
+        fail(path, str(e))
     print(f"{path}: OK")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifests", nargs="+", help="Paths to meta.json files")
+    parser.add_argument("--wasm", type=Path,
+                        help="built module of the one manifest given; its initial memory must fit linear_memory_kb")
     args = parser.parse_args()
+    if args.wasm is not None and len(args.manifests) != 1:
+        parser.error("--wasm takes exactly one manifest")
     for m in args.manifests:
-        validate(Path(m))
+        validate(Path(m), args.wasm)
     return 0
 
 

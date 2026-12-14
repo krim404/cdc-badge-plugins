@@ -1,13 +1,20 @@
 //! \file
 //! \brief Matrix Client-Server JSON parsing and small encoding helpers.
 //!
-//! Parsing is intentionally tolerant: missing fields are skipped rather than
-//! failing the whole response, so a malformed room never breaks the sync.
+//! Responses are read into typed structs: fields the plugin does not use are
+//! skipped without being stored. Events and room keys that other users
+//! control are parsed one by one ([`Lenient`]), so a malformed one is dropped
+//! and never breaks the rest of the response.
 
+use crate::crypto::Rotation;
 use crate::model::{EncInfo, Message};
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use serde_json::Value;
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::{Deserialize, Deserializer};
+use serde_json::value::RawValue;
 
 /// Escape a string for embedding inside a JSON string literal.
 pub fn json_escape(s: &str) -> String {
@@ -68,28 +75,174 @@ pub fn short_sender(mxid: &str) -> String {
     }
 }
 
+/// A value that is `Some` when it parses as `T` and `None` otherwise; the
+/// surrounding response still parses. Only valid inside `serde_json::from_str`.
+struct Lenient<T>(Option<T>);
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for Lenient<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = <&'de RawValue>::deserialize(d)?;
+        Ok(Lenient(serde_json::from_str(raw.get()).ok()))
+    }
+}
+
+/// The items of a lenient list that parsed.
+fn parsed<T>(items: &[Lenient<T>]) -> impl Iterator<Item = &T> {
+    items.iter().filter_map(|i| i.0.as_ref())
+}
+
+/// A room or to-device event; `content` is parsed by its type on use.
+#[derive(Deserialize)]
+struct Event {
+    #[serde(rename = "type", default)]
+    ty: String,
+    #[serde(default)]
+    sender: String,
+    state_key: Option<String>,
+    #[serde(default)]
+    origin_server_ts: u64,
+    content: Option<Box<RawValue>>,
+}
+
+impl Event {
+    /// The content as `T`, `None` when absent or of another shape.
+    fn content<T: DeserializeOwned>(&self) -> Option<T> {
+        serde_json::from_str(self.content.as_ref()?.get()).ok()
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct Events {
+    #[serde(default)]
+    events: Vec<Lenient<Event>>,
+}
+
+#[derive(Deserialize)]
+struct MessageContent {
+    msgtype: Option<String>,
+    #[serde(default)]
+    body: String,
+}
+
+#[derive(Deserialize)]
+struct MegolmContent {
+    session_id: String,
+    ciphertext: String,
+    #[serde(default)]
+    sender_key: String,
+}
+
+#[derive(Deserialize)]
+struct MemberContent {
+    #[serde(default)]
+    membership: String,
+    displayname: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct EncryptionContent {
+    rotation_period_ms: Option<u64>,
+    rotation_period_msgs: Option<u32>,
+}
+
+impl EncryptionContent {
+    /// The rotation this content asks for; absent values take the defaults.
+    fn rotation(&self) -> Rotation {
+        let default = Rotation::default();
+        Rotation {
+            period_ms: self.rotation_period_ms.unwrap_or(default.period_ms),
+            period_msgs: self.rotation_period_msgs.unwrap_or(default.period_msgs),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct NameContent {
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct AliasContent {
+    #[serde(default)]
+    alias: String,
+}
+
+/// `mxid` as shown in the chat: the localpart when the account is on the same
+/// server as `own_user_id`, else the full id.
+pub fn display_sender(mxid: &str, own_user_id: &str) -> String {
+    let server = |id: &str| id.split_once(':').map(|(_, s)| s.to_ascii_lowercase());
+    match (server(mxid), server(own_user_id)) {
+        (Some(a), Some(b)) if a == b => short_sender(mxid),
+        _ => mxid.to_string(),
+    }
+}
+
+/// `s` with every control character, line breaks included, replaced by a space.
+pub fn printable(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 /// Outcome of a successful `/login`.
+#[derive(Deserialize)]
 pub struct LoginResult {
+    #[serde(default)]
     pub user_id: String,
+    #[serde(default)]
     pub device_id: String,
+    #[serde(rename = "access_token")]
     pub token: String,
 }
 
 pub fn parse_login(body: &str) -> Option<LoginResult> {
-    let v: Value = serde_json::from_str(body).ok()?;
-    let token = v.get("access_token")?.as_str()?.to_string();
-    Some(LoginResult {
-        user_id: v
-            .get("user_id")
-            .and_then(|x| x.as_str())
-            .unwrap_or("")
-            .to_string(),
-        device_id: v
-            .get("device_id")
-            .and_then(|x| x.as_str())
-            .unwrap_or("")
-            .to_string(),
-        token,
+    serde_json::from_str(body).ok()
+}
+
+/// `room_id` of a `/join` or `/createRoom` response.
+pub fn parse_room_id(body: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct RoomId {
+        room_id: String,
+    }
+    serde_json::from_str::<RoomId>(body).ok().map(|r| r.room_id)
+}
+
+/// `event_id` of a `PUT /rooms/{id}/send/...` response.
+pub fn parse_event_id(body: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct EventId {
+        event_id: String,
+    }
+    serde_json::from_str::<EventId>(body)
+        .ok()
+        .map(|r| r.event_id)
+        .filter(|id| !id.is_empty())
+}
+
+/// The current server-side key backup from `GET /room_keys/version`.
+pub struct BackupVersion {
+    pub version: String,
+    /// `auth_data.public_key`: unpadded base64 Curve25519 key the backup
+    /// entries are encrypted to.
+    pub public_key: String,
+}
+
+pub fn parse_backup_version(body: &str) -> Option<BackupVersion> {
+    #[derive(Deserialize)]
+    struct AuthData {
+        public_key: String,
+    }
+    #[derive(Deserialize)]
+    struct Version {
+        version: String,
+        auth_data: AuthData,
+    }
+    let v: Version = serde_json::from_str(body).ok()?;
+    Some(BackupVersion {
+        version: v.version,
+        public_key: v.auth_data.public_key,
     })
 }
 
@@ -99,6 +252,9 @@ pub struct RoomUpdate {
     /// New display name if this delta carried one.
     pub name: Option<String>,
     pub encrypted: bool,
+    /// Outbound session rotation from the latest `m.room.encryption` event in
+    /// this delta.
+    pub rotation: Option<Rotation>,
     pub messages: Vec<Message>,
     /// Joined member MXIDs seen in this delta.
     pub members: Vec<String>,
@@ -111,6 +267,8 @@ pub struct RoomUpdate {
     pub last_ts: u64,
     /// True when this update is a pending invitation (rooms.invite), not a join.
     pub invited: bool,
+    /// MXID that sent the invitation, empty when the invite state names none.
+    pub inviter: String,
 }
 
 pub struct SyncResult {
@@ -120,6 +278,10 @@ pub struct SyncResult {
     /// Server-side count of unclaimed signed_curve25519 one-time keys, from
     /// `device_one_time_keys_count`; drives count-based OTK replenishment.
     pub otk_count: Option<u32>,
+    /// Whether the server holds an unused signed_curve25519 fallback key, from
+    /// `device_unused_fallback_key_types`; `None` when the server does not
+    /// report fallback keys.
+    pub fallback_key_unused: Option<bool>,
     /// Room ids reported under `rooms.leave` (left/kicked), removed from the cache.
     pub left: Vec<String>,
 }
@@ -132,48 +294,28 @@ pub struct ToDeviceOlm {
     pub body: String,
 }
 
-fn event_array<'a>(parent: Option<&'a Value>, section: &str) -> &'a [Value] {
-    parent
-        .and_then(|p| p.get(section))
-        .and_then(|s| s.get("events"))
-        .and_then(|e| e.as_array())
-        .map(|a| a.as_slice())
-        .unwrap_or(&[])
-}
-
-fn name_from_events(events: &[Value]) -> Option<String> {
+fn name_from_events<'a>(events: impl Iterator<Item = &'a Event>) -> Option<String> {
     let mut found = None;
     for e in events {
-        let ty = e.get("type").and_then(|t| t.as_str()).unwrap_or("");
-        let content = e.get("content");
-        if ty == "m.room.name" {
-            if let Some(n) = content.and_then(|c| c.get("name")).and_then(|n| n.as_str()) {
-                if !n.is_empty() {
-                    found = Some(n.to_string());
-                }
+        if e.ty == "m.room.name" {
+            if let Some(n) = e.content::<NameContent>().filter(|c| !c.name.is_empty()) {
+                found = Some(n.name);
             }
-        } else if ty == "m.room.canonical_alias" && found.is_none() {
-            if let Some(a) = content
-                .and_then(|c| c.get("alias"))
-                .and_then(|a| a.as_str())
-            {
-                if !a.is_empty() {
-                    found = Some(a.to_string());
-                }
+        } else if e.ty == "m.room.canonical_alias" && found.is_none() {
+            if let Some(a) = e.content::<AliasContent>().filter(|c| !c.alias.is_empty()) {
+                found = Some(a.alias);
             }
         }
     }
     found
 }
 
-fn name_from_heroes(room: &Value, member_names: &[(String, String)]) -> Option<String> {
-    let heroes = room.get("summary")?.get("m.heroes")?.as_array()?;
+fn name_from_heroes(heroes: &[String], member_names: &[(String, String)]) -> Option<String> {
     if heroes.is_empty() {
         return None;
     }
     let names: Vec<String> = heroes
         .iter()
-        .filter_map(|h| h.as_str())
         .map(|mxid| {
             member_names
                 .iter()
@@ -183,78 +325,86 @@ fn name_from_heroes(room: &Value, member_names: &[(String, String)]) -> Option<S
                 .unwrap_or_else(|| short_sender(mxid))
         })
         .collect();
-    if names.is_empty() {
-        None
-    } else {
-        Some(names.join(", "))
-    }
+    Some(names.join(", "))
 }
 
-fn parse_room(id: &str, room: &Value) -> RoomUpdate {
-    let state = event_array(Some(room), "state");
-    let timeline = event_array(Some(room), "timeline");
+#[derive(Deserialize, Default)]
+struct Summary {
+    #[serde(rename = "m.heroes", default)]
+    heroes: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct JoinedRoom {
+    #[serde(default)]
+    state: Events,
+    #[serde(default)]
+    timeline: Events,
+    #[serde(default)]
+    summary: Summary,
+}
+
+#[derive(Deserialize)]
+struct InvitedRoom {
+    #[serde(default)]
+    invite_state: Events,
+}
+
+fn parse_room(id: &str, room: &JoinedRoom) -> RoomUpdate {
+    let state = || parsed(&room.state.events);
+    let timeline = || parsed(&room.timeline.events);
 
     let mut encrypted = false;
+    let mut rotation = None;
     let mut messages = Vec::new();
     let mut members = Vec::new();
     let mut left_members = Vec::new();
     let mut member_names: Vec<(String, String)> = Vec::new();
-    for e in state.iter().chain(timeline.iter()) {
-        let ty = e.get("type").and_then(|t| t.as_str());
-        if ty == Some("m.room.encryption") {
+    for e in state().chain(timeline()) {
+        if e.ty == "m.room.encryption" {
             encrypted = true;
+            rotation = Some(
+                e.content::<EncryptionContent>()
+                    .map(|c| c.rotation())
+                    .unwrap_or_default(),
+            );
         }
-        if ty == Some("m.room.member") {
-            let content = e.get("content");
-            let membership = content
-                .and_then(|c| c.get("membership"))
-                .and_then(|m| m.as_str())
-                .unwrap_or("");
-            let joined = membership == "join";
-            let gone = membership == "leave" || membership == "ban";
-            if let Some(uid) = e.get("state_key").and_then(|s| s.as_str()) {
-                if uid.is_empty() {
-                    continue;
+        if e.ty == "m.room.member" {
+            let (Some(uid), Some(content)) = (e.state_key.as_deref(), e.content::<MemberContent>())
+            else {
+                continue;
+            };
+            if uid.is_empty() {
+                continue;
+            }
+            // Events are in order, so the last membership seen wins.
+            if content.membership == "join" {
+                left_members.retain(|m| m != uid);
+                if !members.iter().any(|m| m == uid) {
+                    members.push(uid.to_string());
                 }
-                // Events are in order, so the last membership seen wins.
-                if joined {
-                    left_members.retain(|m| m != uid);
-                    if !members.iter().any(|m| m == uid) {
-                        members.push(uid.to_string());
-                    }
-                    let dn = content
-                        .and_then(|c| c.get("displayname"))
-                        .and_then(|d| d.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    if !member_names.iter().any(|(u, _)| u == uid) {
-                        member_names.push((uid.to_string(), dn));
-                    }
-                } else if gone {
-                    members.retain(|m| m != uid);
-                    if !left_members.iter().any(|m| m == uid) {
-                        left_members.push(uid.to_string());
-                    }
+                if !member_names.iter().any(|(u, _)| u == uid) {
+                    member_names.push((uid.to_string(), content.displayname.unwrap_or_default()));
+                }
+            } else if content.membership == "leave" || content.membership == "ban" {
+                members.retain(|m| m != uid);
+                if !left_members.iter().any(|m| m == uid) {
+                    left_members.push(uid.to_string());
                 }
             }
         }
     }
 
     // Name priority: explicit room name/alias, else derived from heroes (DMs).
-    let name = name_from_events(timeline)
-        .or_else(|| name_from_events(state))
-        .or_else(|| name_from_heroes(room, &member_names));
+    let name = name_from_events(timeline())
+        .or_else(|| name_from_events(state()))
+        .or_else(|| name_from_heroes(&room.summary.heroes, &member_names));
     let mut last_ts = 0u64;
-    for e in timeline {
-        let ty = e.get("type").and_then(|t| t.as_str()).unwrap_or("");
-        let ts = e
-            .get("origin_server_ts")
-            .and_then(|t| t.as_u64())
-            .unwrap_or(0);
-        if ty == "m.room.message" || ty == "m.room.encrypted" {
-            last_ts = last_ts.max(ts);
+    for e in timeline() {
+        if e.ty == "m.room.message" || e.ty == "m.room.encrypted" {
+            last_ts = last_ts.max(e.origin_server_ts);
         }
-        if ty == "m.room.encrypted" {
+        if e.ty == "m.room.encrypted" {
             encrypted = true;
         }
         if let Some(m) = parse_message_event(e) {
@@ -266,69 +416,46 @@ fn parse_room(id: &str, room: &Value) -> RoomUpdate {
         id: id.to_string(),
         name,
         encrypted,
+        rotation,
         messages,
         members,
         left_members,
         member_names,
         last_ts,
         invited: false,
+        inviter: String::new(),
     }
 }
 
 /// Map a single timeline event to a display [`Message`], or `None` for events
 /// that are not text/encrypted messages. Shared by sync parsing and the
 /// `/messages` back-pagination chunk.
-fn parse_message_event(e: &Value) -> Option<Message> {
-    let ty = e.get("type").and_then(|t| t.as_str()).unwrap_or("");
-    let sender = short_sender(e.get("sender").and_then(|s| s.as_str()).unwrap_or(""));
-    let content = e.get("content");
-    match ty {
+fn parse_message_event(e: &Event) -> Option<Message> {
+    let sender = e.sender.clone();
+    match e.ty.as_str() {
         "m.room.message" => {
-            let msgtype = content
-                .and_then(|c| c.get("msgtype"))
-                .and_then(|m| m.as_str());
-            if msgtype != Some("m.text") {
+            let content = e.content::<MessageContent>()?;
+            if content.msgtype.as_deref() != Some("m.text") {
                 return None;
             }
-            let body = content
-                .and_then(|c| c.get("body"))
-                .and_then(|b| b.as_str())
-                .unwrap_or("")
-                .to_string();
             Some(Message {
                 sender,
-                body,
+                body: content.body,
                 encrypted: false,
                 enc: None,
             })
         }
-        "m.room.encrypted" => {
-            let enc = match (
-                content
-                    .and_then(|c| c.get("session_id"))
-                    .and_then(|s| s.as_str()),
-                content
-                    .and_then(|c| c.get("ciphertext"))
-                    .and_then(|s| s.as_str()),
-            ) {
-                (Some(sid), Some(ct)) => Some(EncInfo {
-                    session_id: sid.to_string(),
-                    ciphertext: ct.to_string(),
-                    sender_key: content
-                        .and_then(|c| c.get("sender_key"))
-                        .and_then(|s| s.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                }),
-                _ => None,
-            };
-            Some(Message {
-                sender,
-                body: String::new(),
-                encrypted: true,
-                enc,
-            })
-        }
+        "m.room.encrypted" => Some(Message {
+            sender,
+            body: String::new(),
+            encrypted: true,
+            enc: e.content::<MegolmContent>().map(|c| EncInfo {
+                session_id: c.session_id,
+                ciphertext: c.ciphertext,
+                sender_key: c.sender_key,
+                backup_tried: false,
+            }),
+        }),
         _ => None,
     }
 }
@@ -336,86 +463,76 @@ fn parse_message_event(e: &Value) -> Option<Message> {
 /// Parse a `GET /rooms/{id}/messages` response. Its `chunk` is newest-first
 /// (dir=b); the returned messages are ordered oldest-first for display.
 pub fn parse_messages_chunk(body: &str) -> Vec<Message> {
-    let v: Value = match serde_json::from_str(body) {
-        Ok(v) => v,
-        Err(_) => return Vec::new(),
-    };
-    let mut out = Vec::new();
-    if let Some(chunk) = v.get("chunk").and_then(|c| c.as_array()) {
-        for e in chunk {
-            if let Some(m) = parse_message_event(e) {
-                out.push(m);
-            }
-        }
+    #[derive(Deserialize)]
+    struct Chunk {
+        #[serde(default)]
+        chunk: Vec<Lenient<Event>>,
     }
+    let Ok(c) = serde_json::from_str::<Chunk>(body) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Message> = parsed(&c.chunk).filter_map(parse_message_event).collect();
     out.reverse();
     out
 }
 
 /// Parse a `rooms.invite` entry from its stripped `invite_state` events: room
 /// name (if any) and member identities, flagged as a pending invitation.
-fn parse_invite(id: &str, room: &Value) -> RoomUpdate {
-    let events = room
-        .get("invite_state")
-        .and_then(|s| s.get("events"))
-        .and_then(|e| e.as_array())
-        .map(|a| a.as_slice())
-        .unwrap_or(&[]);
+fn parse_invite(id: &str, room: &InvitedRoom) -> RoomUpdate {
+    let events = || parsed(&room.invite_state.events);
     let mut members = Vec::new();
     let mut member_names: Vec<(String, String)> = Vec::new();
     let mut encrypted = false;
-    for e in events {
-        let ty = e.get("type").and_then(|t| t.as_str());
-        if ty == Some("m.room.encryption") {
+    let mut inviter = String::new();
+    for e in events() {
+        if e.ty == "m.room.encryption" {
             encrypted = true;
         }
-        if ty == Some("m.room.member") {
-            if let Some(uid) = e.get("state_key").and_then(|s| s.as_str()) {
-                if !uid.is_empty() {
-                    let dn = e
-                        .get("content")
-                        .and_then(|c| c.get("displayname"))
-                        .and_then(|d| d.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    if !members.iter().any(|m| m == uid) {
-                        members.push(uid.to_string());
-                    }
-                    if !member_names.iter().any(|(u, _)| u == uid) {
-                        member_names.push((uid.to_string(), dn));
-                    }
-                }
-            }
+        if e.ty != "m.room.member" {
+            continue;
+        }
+        let Some(uid) = e.state_key.as_deref().filter(|u| !u.is_empty()) else {
+            continue;
+        };
+        let content = e.content::<MemberContent>();
+        if content.as_ref().is_some_and(|c| c.membership == "invite") {
+            inviter = e.sender.clone();
+        }
+        let dn = content.and_then(|c| c.displayname).unwrap_or_default();
+        if !members.iter().any(|m| m == uid) {
+            members.push(uid.to_string());
+        }
+        if !member_names.iter().any(|(u, _)| u == uid) {
+            member_names.push((uid.to_string(), dn));
         }
     }
-    let name = name_from_events(events);
     RoomUpdate {
         id: id.to_string(),
-        name,
+        name: name_from_events(events()),
         encrypted,
+        rotation: None,
         messages: Vec::new(),
         members,
         left_members: Vec::new(),
         member_names,
         last_ts: 0,
         invited: true,
+        inviter,
     }
 }
 
 /// Joined member MXIDs from a `GET /rooms/{id}/members?membership=join` body.
 pub fn parse_members(body: &str) -> Vec<String> {
-    let v: Value = match serde_json::from_str(body) {
-        Ok(v) => v,
-        Err(_) => return Vec::new(),
-    };
-    v.get("chunk")
-        .and_then(|c| c.as_array())
-        .map(|events| {
-            events
-                .iter()
-                .filter_map(|e| e.get("state_key").and_then(|s| s.as_str()))
+    #[derive(Deserialize)]
+    struct Members {
+        #[serde(default)]
+        chunk: Vec<Lenient<Event>>,
+    }
+    serde_json::from_str::<Members>(body)
+        .map(|m| {
+            parsed(&m.chunk)
+                .filter_map(|e| e.state_key.clone())
                 .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
                 .collect()
         })
         .unwrap_or_default()
@@ -426,22 +543,25 @@ pub fn parse_members(body: &str) -> Vec<String> {
 /// more than one entry (e.g. after a recovery-key rotation, keyed by SSSS key
 /// id), so callers try each until one MAC-verifies. Empty when none are usable.
 pub fn parse_ssss_secret(body: &str) -> Vec<(String, String, String, String)> {
-    let mut out = Vec::new();
-    let v: Value = match serde_json::from_str(body) {
-        Ok(v) => v,
-        Err(_) => return out,
-    };
-    let enc = match v.get("encrypted").and_then(|e| e.as_object()) {
-        Some(e) => e,
-        None => return out,
-    };
-    for (key_id, entry) in enc {
-        let get = |k: &str| entry.get(k).and_then(|x| x.as_str()).map(|s| s.to_string());
-        if let (Some(ct), Some(iv), Some(mac)) = (get("ciphertext"), get("iv"), get("mac")) {
-            out.push((key_id.clone(), ct, iv, mac));
-        }
+    #[derive(Deserialize)]
+    struct Entry {
+        ciphertext: String,
+        iv: String,
+        mac: String,
     }
-    out
+    #[derive(Deserialize)]
+    struct Secret {
+        #[serde(default)]
+        encrypted: BTreeMap<String, Lenient<Entry>>,
+    }
+    let Ok(secret) = serde_json::from_str::<Secret>(body) else {
+        return Vec::new();
+    };
+    secret
+        .encrypted
+        .into_iter()
+        .filter_map(|(id, e)| e.0.map(|e| (id, e.ciphertext, e.iv, e.mac)))
+        .collect()
 }
 
 /// A recipient device's identity keys from `/keys/query`.
@@ -453,34 +573,31 @@ pub struct DeviceKey {
 }
 
 pub fn parse_keys_query(body: &str) -> Vec<DeviceKey> {
+    #[derive(Deserialize)]
+    struct Device {
+        #[serde(default)]
+        keys: BTreeMap<String, String>,
+    }
+    #[derive(Deserialize)]
+    struct Query {
+        #[serde(default)]
+        device_keys: BTreeMap<String, BTreeMap<String, Lenient<Device>>>,
+    }
+    let Ok(q) = serde_json::from_str::<Query>(body) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    let v: Value = match serde_json::from_str(body) {
-        Ok(v) => v,
-        Err(_) => return out,
-    };
-    let users = match v.get("device_keys").and_then(|d| d.as_object()) {
-        Some(u) => u,
-        None => return out,
-    };
-    for (user_id, devices) in users {
-        let devices = match devices.as_object() {
-            Some(d) => d,
-            None => continue,
-        };
+    for (user_id, devices) in q.device_keys {
         for (device_id, dk) in devices {
-            let keys = dk.get("keys");
-            let curve = keys
-                .and_then(|k| k.get(format!("curve25519:{}", device_id).as_str()))
-                .and_then(|x| x.as_str());
-            let ed = keys
-                .and_then(|k| k.get(format!("ed25519:{}", device_id).as_str()))
-                .and_then(|x| x.as_str());
+            let Some(dk) = dk.0 else { continue };
+            let curve = dk.keys.get(&alloc::format!("curve25519:{}", device_id));
+            let ed = dk.keys.get(&alloc::format!("ed25519:{}", device_id));
             if let (Some(curve), Some(ed)) = (curve, ed) {
                 out.push(DeviceKey {
                     user_id: user_id.clone(),
-                    device_id: device_id.clone(),
-                    curve25519: curve.to_string(),
-                    ed25519: ed.to_string(),
+                    curve25519: curve.clone(),
+                    ed25519: ed.clone(),
+                    device_id,
                 });
             }
         }
@@ -496,77 +613,27 @@ pub struct ClaimedOtk {
 }
 
 pub fn parse_keys_claim(body: &str) -> Vec<ClaimedOtk> {
-    let mut out = Vec::new();
-    let v: Value = match serde_json::from_str(body) {
-        Ok(v) => v,
-        Err(_) => return out,
-    };
-    let users = match v.get("one_time_keys").and_then(|d| d.as_object()) {
-        Some(u) => u,
-        None => return out,
-    };
-    for (user_id, devices) in users {
-        let devices = match devices.as_object() {
-            Some(d) => d,
-            None => continue,
-        };
-        for (device_id, keys) in devices {
-            // The single entry is keyed "signed_curve25519:<id>".
-            if let Some(obj) = keys.as_object() {
-                if let Some((_, entry)) = obj.iter().next() {
-                    if let Some(key) = entry.get("key").and_then(|k| k.as_str()) {
-                        out.push(ClaimedOtk {
-                            user_id: user_id.clone(),
-                            device_id: device_id.clone(),
-                            key: key.to_string(),
-                        });
-                    }
-                }
-            }
-        }
+    #[derive(Deserialize)]
+    struct Key {
+        key: String,
     }
-    out
-}
-
-/// One encrypted Megolm session entry from `GET /room_keys/keys`.
-pub struct BackupSession {
-    pub room_id: String,
-    pub session_id: String,
-    pub ciphertext: String,
-    pub mac: String,
-    pub ephemeral: String,
-}
-
-pub fn parse_backup(body: &str) -> Vec<BackupSession> {
+    #[derive(Deserialize)]
+    struct Claim {
+        #[serde(default)]
+        one_time_keys: BTreeMap<String, BTreeMap<String, BTreeMap<String, Lenient<Key>>>>,
+    }
+    let Ok(c) = serde_json::from_str::<Claim>(body) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    let v: Value = match serde_json::from_str(body) {
-        Ok(v) => v,
-        Err(_) => return out,
-    };
-    let rooms = match v.get("rooms").and_then(|r| r.as_object()) {
-        Some(r) => r,
-        None => return out,
-    };
-    for (room_id, room) in rooms {
-        let sessions = match room.get("sessions").and_then(|s| s.as_object()) {
-            Some(s) => s,
-            None => continue,
-        };
-        for (session_id, entry) in sessions {
-            let data = match entry.get("session_data") {
-                Some(d) => d,
-                None => continue,
-            };
-            let get = |k: &str| data.get(k).and_then(|x| x.as_str()).map(|s| s.to_string());
-            if let (Some(ciphertext), Some(mac), Some(ephemeral)) =
-                (get("ciphertext"), get("mac"), get("ephemeral"))
-            {
-                out.push(BackupSession {
-                    room_id: room_id.clone(),
-                    session_id: session_id.clone(),
-                    ciphertext,
-                    mac,
-                    ephemeral,
+    for (user_id, devices) in c.one_time_keys {
+        for (device_id, keys) in devices {
+            // One entry, keyed "signed_curve25519:<id>".
+            if let Some(k) = keys.into_values().find_map(|k| k.0) {
+                out.push(ClaimedOtk {
+                    user_id: user_id.clone(),
+                    device_id,
+                    key: k.key,
                 });
             }
         }
@@ -574,89 +641,105 @@ pub fn parse_backup(body: &str) -> Vec<BackupSession> {
     out
 }
 
+/// `session_data` of one Megolm session from
+/// `GET /room_keys/keys/{roomId}/{sessionId}`.
+#[derive(Deserialize)]
+pub struct BackupSession {
+    pub ciphertext: String,
+    pub mac: String,
+    pub ephemeral: String,
+}
+
+/// Parse a `KeyBackupData` body, `None` without a complete `session_data`.
+pub fn parse_backup_session(body: &str) -> Option<BackupSession> {
+    #[derive(Deserialize)]
+    struct KeyBackupData {
+        session_data: BackupSession,
+    }
+    serde_json::from_str::<KeyBackupData>(body)
+        .ok()
+        .map(|d| d.session_data)
+}
+
 pub fn parse_sync(body: &str) -> Option<SyncResult> {
-    let v: Value = serde_json::from_str(body).ok()?;
-    let next_batch = v
-        .get("next_batch")
-        .and_then(|n| n.as_str())
-        .unwrap_or("")
-        .to_string();
-    let mut rooms = Vec::new();
-    if let Some(join) = v
-        .get("rooms")
-        .and_then(|r| r.get("join"))
-        .and_then(|j| j.as_object())
-    {
-        for (id, room) in join {
-            rooms.push(parse_room(id, room));
-        }
+    #[derive(Deserialize, Default)]
+    struct Rooms {
+        #[serde(default)]
+        join: BTreeMap<String, JoinedRoom>,
+        #[serde(default)]
+        invite: BTreeMap<String, InvitedRoom>,
+        #[serde(default)]
+        leave: BTreeMap<String, IgnoredAny>,
     }
-    if let Some(invite) = v
-        .get("rooms")
-        .and_then(|r| r.get("invite"))
-        .and_then(|i| i.as_object())
-    {
-        for (id, room) in invite {
-            rooms.push(parse_invite(id, room));
-        }
+    #[derive(Deserialize, Default)]
+    struct OtkCounts {
+        signed_curve25519: Option<u32>,
     }
-    let to_device = parse_to_device(&v);
-    let otk_count = v
-        .get("device_one_time_keys_count")
-        .and_then(|c| c.get("signed_curve25519"))
-        .and_then(|n| n.as_u64())
-        .map(|n| n as u32);
-    let mut left = Vec::new();
-    if let Some(leave) = v
-        .get("rooms")
-        .and_then(|r| r.get("leave"))
-        .and_then(|l| l.as_object())
-    {
-        for (id, _) in leave {
-            left.push(id.clone());
-        }
+    #[derive(Deserialize)]
+    struct Sync {
+        #[serde(default)]
+        next_batch: String,
+        #[serde(default)]
+        rooms: Rooms,
+        #[serde(default)]
+        to_device: Events,
+        #[serde(default)]
+        device_one_time_keys_count: OtkCounts,
+        device_unused_fallback_key_types: Option<Vec<String>>,
     }
+    let v: Sync = serde_json::from_str(body).ok()?;
+    let mut rooms: Vec<RoomUpdate> = v
+        .rooms
+        .join
+        .iter()
+        .map(|(id, r)| parse_room(id, r))
+        .collect();
+    rooms.extend(v.rooms.invite.iter().map(|(id, r)| parse_invite(id, r)));
     Some(SyncResult {
-        next_batch,
+        next_batch: v.next_batch,
         rooms,
-        to_device,
-        otk_count,
-        left,
+        to_device: parse_to_device(&v.to_device),
+        otk_count: v.device_one_time_keys_count.signed_curve25519,
+        fallback_key_unused: v
+            .device_unused_fallback_key_types
+            .map(|t| t.iter().any(|a| a == "signed_curve25519")),
+        left: v.rooms.leave.into_keys().collect(),
     })
 }
 
 /// Extract Olm-encrypted to-device payloads (`m.room.encrypted` /
 /// `m.olm.v1.curve25519-aes-sha2`) from a `/sync` response, one entry per
 /// recipient ciphertext slot.
-fn parse_to_device(v: &Value) -> Vec<ToDeviceOlm> {
+fn parse_to_device(events: &Events) -> Vec<ToDeviceOlm> {
+    #[derive(Deserialize)]
+    struct OlmCiphertext {
+        #[serde(rename = "type", default)]
+        msg_type: u8,
+        body: String,
+    }
+    #[derive(Deserialize)]
+    struct OlmContent {
+        algorithm: String,
+        sender_key: String,
+        #[serde(default)]
+        ciphertext: BTreeMap<String, Lenient<OlmCiphertext>>,
+    }
     let mut out = Vec::new();
-    for e in event_array(Some(v), "to_device") {
-        if e.get("type").and_then(|t| t.as_str()) != Some("m.room.encrypted") {
+    for e in parsed(&events.events).filter(|e| e.ty == "m.room.encrypted") {
+        let Some(content) = e
+            .content::<OlmContent>()
+            .filter(|c| c.algorithm == "m.olm.v1.curve25519-aes-sha2")
+        else {
             continue;
-        }
-        let content = match e.get("content") {
-            Some(c) => c,
-            None => continue,
         };
-        if content.get("algorithm").and_then(|a| a.as_str()) != Some("m.olm.v1.curve25519-aes-sha2")
-        {
-            continue;
-        }
-        let sender_key = match content.get("sender_key").and_then(|s| s.as_str()) {
-            Some(s) => s,
-            None => continue,
-        };
-        if let Some(ct) = content.get("ciphertext").and_then(|c| c.as_object()) {
-            for (recipient_curve, entry) in ct {
-                let msg_type = entry.get("type").and_then(|t| t.as_u64()).unwrap_or(0) as u8;
-                if let Some(body) = entry.get("body").and_then(|b| b.as_str()) {
-                    out.push(ToDeviceOlm {
-                        sender_key: sender_key.to_string(),
-                        recipient_curve: recipient_curve.clone(),
-                        msg_type,
-                        body: body.to_string(),
-                    });
-                }
+        for (recipient_curve, entry) in content.ciphertext {
+            if let Some(ct) = entry.0 {
+                out.push(ToDeviceOlm {
+                    sender_key: content.sender_key.clone(),
+                    recipient_curve,
+                    msg_type: ct.msg_type,
+                    body: ct.body,
+                });
             }
         }
     }
@@ -673,18 +756,27 @@ pub struct RoomKey {
 /// Extract the room key from a decrypted `m.room_key` to-device event, or
 /// `None` if it is not a Megolm room key.
 pub fn parse_room_key(plain: &str) -> Option<RoomKey> {
-    let v: Value = serde_json::from_str(plain).ok()?;
-    if v.get("type")?.as_str()? != "m.room_key" {
-        return None;
+    #[derive(Deserialize)]
+    struct Content {
+        algorithm: String,
+        room_id: String,
+        session_id: String,
+        session_key: String,
     }
-    let content = v.get("content")?;
-    if content.get("algorithm")?.as_str()? != "m.megolm.v1.aes-sha2" {
+    #[derive(Deserialize)]
+    struct ToDevice {
+        #[serde(rename = "type")]
+        ty: String,
+        content: Content,
+    }
+    let v: ToDevice = serde_json::from_str(plain).ok()?;
+    if v.ty != "m.room_key" || v.content.algorithm != "m.megolm.v1.aes-sha2" {
         return None;
     }
     Some(RoomKey {
-        room_id: content.get("room_id")?.as_str()?.to_string(),
-        session_id: content.get("session_id")?.as_str()?.to_string(),
-        session_key: content.get("session_key")?.as_str()?.to_string(),
+        room_id: v.content.room_id,
+        session_id: v.content.session_id,
+        session_key: v.content.session_key,
     })
 }
 
@@ -709,6 +801,35 @@ mod tests {
     fn short_sender_strips() {
         assert_eq!(short_sender("@alice:example.org"), "alice");
         assert_eq!(short_sender("bob"), "bob");
+    }
+
+    #[test]
+    fn display_sender_shows_foreign_servers_in_full() {
+        assert_eq!(
+            display_sender("@alice:hs.example", "@me:HS.example"),
+            "alice"
+        );
+        assert_eq!(
+            display_sender("@alice:evil.org", "@me:hs.example"),
+            "@alice:evil.org"
+        );
+        assert_eq!(
+            display_sender("@alice:hs.example:8448", "@me:hs.example"),
+            "@alice:hs.example:8448"
+        );
+        assert_eq!(printable("a\nb\u{1b}[2Jc\u{85}"), "a b [2Jc ");
+    }
+
+    #[test]
+    fn parse_invite_names_the_inviter() {
+        let body = r#"{"next_batch":"s","rooms":{"invite":{"!i:s":{"invite_state":{"events":[
+            {"type":"m.room.name","sender":"@eve:evil.org","state_key":"","content":{"name":"Alice"}},
+            {"type":"m.room.member","sender":"@eve:evil.org","state_key":"@me:s","content":{"membership":"invite"}}
+        ]}}}}}"#;
+        let room = &parse_sync(body).unwrap().rooms[0];
+        assert!(room.invited);
+        assert_eq!(room.name.as_deref(), Some("Alice"));
+        assert_eq!(room.inviter, "@eve:evil.org");
     }
 
     #[test]
@@ -737,25 +858,28 @@ mod tests {
         }"#;
         let r = parse_sync(body).unwrap();
         assert_eq!(r.next_batch, "s2");
+        assert_eq!(r.fallback_key_unused, None);
         assert_eq!(r.rooms.len(), 1);
         let room = &r.rooms[0];
         assert_eq!(room.id, "!r:srv");
         assert_eq!(room.name.as_deref(), Some("Lobby"));
         assert!(!room.encrypted);
         assert_eq!(room.messages.len(), 1); // only the m.text, not the image
-        assert_eq!(room.messages[0].sender, "bob");
+        assert_eq!(room.messages[0].sender, "@bob:srv");
         assert_eq!(room.messages[0].body, "hi");
     }
 
     #[test]
     fn parse_sync_marks_encrypted_and_captures_payload() {
-        let body = r#"{"next_batch":"s","rooms":{"join":{"!e:s":{
+        let body = r#"{"next_batch":"s","device_unused_fallback_key_types":["signed_curve25519"],"rooms":{"join":{"!e:s":{
             "state":{"events":[{"type":"m.room.encryption","content":{}}]},
             "timeline":{"events":[{"type":"m.room.encrypted","sender":"@c:s","content":{"session_id":"SID","ciphertext":"CT"}}]}
         }}}}"#;
         let r = parse_sync(body).unwrap();
+        assert_eq!(r.fallback_key_unused, Some(true));
         let room = &r.rooms[0];
         assert!(room.encrypted);
+        assert_eq!(room.rotation, Some(Rotation::default()));
         assert_eq!(room.messages.len(), 1);
         let m = &room.messages[0];
         assert!(m.encrypted);
@@ -805,6 +929,24 @@ mod tests {
     }
 
     #[test]
+    fn parse_sync_drops_only_malformed_events_and_skips_unknown_fields() {
+        let body = r#"{"next_batch":"s","x":[0,0,0],"rooms":{"join":{"!r:s":{
+            "timeline":{"events":[
+                {"type":"m.room.message","sender":"@a:s","content":{"msgtype":"m.text","body":5}},
+                {"type":"m.room.message","sender":"@b:s","content":{"msgtype":"m.text","body":"ok","pad":[0,0]}},
+                7,
+                {"type":"m.room.member","state_key":"@c:s","content":{"membership":"join","displayname":null}}
+            ]}
+        }}},"to_device":{"events":[{"type":"m.room.encrypted","content":"junk"}]}}"#;
+        let r = parse_sync(body).unwrap();
+        let room = &r.rooms[0];
+        assert_eq!(room.messages.len(), 1);
+        assert_eq!(room.messages[0].body, "ok");
+        assert_eq!(room.members, alloc::vec!["@c:s".to_string()]);
+        assert!(r.to_device.is_empty());
+    }
+
+    #[test]
     fn parse_members_reads_state_keys() {
         let body =
             r#"{"chunk":[{"type":"m.room.member","state_key":"@a:s"},{"state_key":"@b:s"}]}"#;
@@ -831,16 +973,25 @@ mod tests {
     }
 
     #[test]
-    fn parse_backup_extracts_sessions() {
-        let body = r#"{"rooms":{"!r:s":{"sessions":{
-            "SID1":{"first_message_index":0,"session_data":{"ciphertext":"C","mac":"M","ephemeral":"E"}}
-        }}}}"#;
-        let sessions = parse_backup(body);
-        assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].room_id, "!r:s");
-        assert_eq!(sessions[0].session_id, "SID1");
-        assert_eq!(sessions[0].ciphertext, "C");
-        assert_eq!(sessions[0].mac, "M");
-        assert_eq!(sessions[0].ephemeral, "E");
+    fn parse_backup_version_reads_the_public_key() {
+        let v = parse_backup_version(
+            r#"{"algorithm":"m.megolm_backup.v1.curve25519-aes-sha2","auth_data":{"public_key":"PK","signatures":{}},"count":1,"etag":"e","version":"3"}"#,
+        )
+        .unwrap();
+        assert_eq!((v.version.as_str(), v.public_key.as_str()), ("3", "PK"));
+        assert!(parse_backup_version(r#"{"version":"3"}"#).is_none());
+    }
+
+    #[test]
+    fn parse_backup_session_reads_session_data() {
+        let body = r#"{"first_message_index":0,"forwarded_count":0,"is_verified":false,
+            "session_data":{"ciphertext":"C","mac":"M","ephemeral":"E"}}"#;
+        let s = parse_backup_session(body).unwrap();
+        assert_eq!(
+            (s.ciphertext.as_str(), s.mac.as_str(), s.ephemeral.as_str()),
+            ("C", "M", "E")
+        );
+        assert!(parse_backup_session(r#"{"session_data":{"ciphertext":"C","mac":"M"}}"#).is_none());
+        assert!(parse_backup_session(r#"{"errcode":"M_NOT_FOUND"}"#).is_none());
     }
 }

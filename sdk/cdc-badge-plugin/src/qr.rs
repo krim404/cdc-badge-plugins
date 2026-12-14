@@ -5,10 +5,9 @@
 //! MSB-first, a set bit is black. Blit the result onto a surface with
 //! [`crate::surface::Surface::draw_bitmap`] or send it to a printer.
 
-use crate::{check, Error, Result};
-use alloc::ffi::CString;
+use crate::{check, cstring, ffi, Result};
+use alloc::vec;
 use alloc::vec::Vec;
-use core::ffi::{c_char, c_int};
 
 /// \brief ECC level for QR encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,15 +28,11 @@ pub struct QrBitmap {
 
 /// \brief Measure the module count for `data` without rendering.
 /// \param max_version Maximum QR version 1..20 (0 = 20).
-pub fn measure(data: &str, max_version: u8, ecc: Ecc) -> Option<u16> {
-    let c = CString::new(data).ok()?;
+pub fn measure(data: &str, max_version: u8, ecc: Ecc) -> Result<u16> {
+    let c = cstring(data)?;
     let mut modules: u16 = 0;
-    let rc = unsafe { host_qr_measure(c.as_ptr(), max_version, ecc as u8, &mut modules) };
-    if rc == 0 {
-        Some(modules)
-    } else {
-        None
-    }
+    check(unsafe { ffi::host_qr_measure(c.as_ptr(), max_version, ecc as u8, &mut modules) })?;
+    Ok(modules)
 }
 
 /// \brief Encode `data` into a packed 1-bpp QR raster.
@@ -52,18 +47,17 @@ pub fn render_bitmap(
     scale: u8,
     quiet_modules: u8,
 ) -> Result<QrBitmap> {
-    let modules = measure(data, max_version, ecc).ok_or(Error::Generic)?;
+    let modules = measure(data, max_version, ecc)?;
     let scale = if scale == 0 { 1 } else { scale };
     let side = (modules as usize + 2 * quiet_modules as usize) * scale as usize;
     let stride = side.div_ceil(8);
-    let mut buf = Vec::<u8>::with_capacity(stride * side);
+    let mut buf = vec![0u8; stride * side];
 
-    let c = CString::new(data).map_err(|_| Error::InvalidArg)?;
+    let c = cstring(data)?;
     let mut stride_out: u16 = 0;
     let mut height_out: u16 = 0;
     let rc = unsafe {
-        buf.set_len(stride * side);
-        host_qr_render_bitmap(
+        ffi::host_qr_render_bitmap(
             c.as_ptr(),
             max_version,
             ecc as u8,
@@ -82,25 +76,4 @@ pub fn render_bitmap(
         stride_bytes: stride_out,
         side_px: height_out,
     })
-}
-
-#[link(wasm_import_module = "cdc")]
-extern "C" {
-    fn host_qr_measure(
-        data: *const c_char,
-        max_version: u8,
-        ecc: u8,
-        out_modules: *mut u16,
-    ) -> c_int;
-    fn host_qr_render_bitmap(
-        data: *const c_char,
-        max_version: u8,
-        ecc: u8,
-        scale: u8,
-        quiet_modules: u8,
-        out: *mut u8,
-        out_size: usize,
-        out_stride_bytes: *mut u16,
-        out_height_px: *mut u16,
-    ) -> c_int;
 }

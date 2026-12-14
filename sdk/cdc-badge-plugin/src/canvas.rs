@@ -5,6 +5,11 @@
 //! (slider, T9 text input, button). The host owns input handling for
 //! focused widgets; the plugin owns all rendering.
 //!
+//! Only the foreground plugin of an unlocked badge uses the canvas: for any
+//! other caller push and footer calls return `Err(Error::Busy)`, and every
+//! other canvas call returns `Err(Error::NotFound)`. Text with a NUL byte is
+//! rejected with `Err(Error::InvalidArg)`.
+//!
 //! Event flow:
 //! - Every key press not consumed by a focused widget fires the canvas
 //!   `key_action_id` with `idx = focused_widget`, `user_data = key_code` (the
@@ -12,31 +17,30 @@
 //! - Widget events (changed / committed / cancelled) fire
 //!   `widget_action_id` with `idx = widget_id`, `user_data` one of
 //!   [`WIDGET_CHANGED`], [`WIDGET_COMMITTED`], [`WIDGET_CANCELLED`].
+//! - The end of a frame sequence ([`frames_play`]) fires the
+//!   [`crate::event::FRAMES_DONE`] event for a subscription.
 
-use crate::{check, ffi, Result};
-use alloc::ffi::CString;
+use crate::{check, cstring, ffi, Error, Result};
 use alloc::string::String;
-use alloc::vec::Vec;
-use core::ffi::c_char;
 
-pub const WIDGET_CHANGED: u32 = 1;
-pub const WIDGET_COMMITTED: u32 = 2;
-pub const WIDGET_CANCELLED: u32 = 3;
+pub const WIDGET_CHANGED: u32 = ffi::CANVAS_WIDGET_CHANGED as u32;
+pub const WIDGET_COMMITTED: u32 = ffi::CANVAS_WIDGET_COMMITTED as u32;
+pub const WIDGET_CANCELLED: u32 = ffi::CANVAS_WIDGET_CANCELLED as u32;
 
 pub const ALIGN_LEFT: u8 = 0;
 pub const ALIGN_CENTER: u8 = 1;
 pub const ALIGN_RIGHT: u8 = 2;
 
 /// \brief Adafruit-GFX 6x8 builtin; CP437 codepoints for umlauts.
-pub const FONT_BUILTIN: u8 = 0;
+pub const FONT_BUILTIN: u8 = ffi::HOST_FONT_BUILTIN as u8;
 /// \brief FreeMonoBold 9pt; Latin-1 indexed.
-pub const FONT_BOLD_9PT: u8 = 1;
+pub const FONT_BOLD_9PT: u8 = ffi::HOST_FONT_BOLD_9PT as u8;
 /// \brief FreeMonoBold 12pt; Latin-1 indexed.
-pub const FONT_BOLD_12PT: u8 = 2;
+pub const FONT_BOLD_12PT: u8 = ffi::HOST_FONT_BOLD_12PT as u8;
 /// \brief FreeMonoBold 18pt; ASCII only.
-pub const FONT_BOLD_18PT: u8 = 3;
+pub const FONT_BOLD_18PT: u8 = ffi::HOST_FONT_BOLD_18PT as u8;
 /// \brief FreeMonoBold 24pt; ASCII only.
-pub const FONT_BOLD_24PT: u8 = 4;
+pub const FONT_BOLD_24PT: u8 = ffi::HOST_FONT_BOLD_24PT as u8;
 
 /// \brief Fill ink: nothing drawn (white).
 pub const SHADE_NONE: u8 = 0;
@@ -54,39 +58,32 @@ pub const SHADE_SOLID: u8 = 255;
 /// \param title Header title (empty for no header bar).
 /// \param key_action_id    Action id fired on plugin key events.
 /// \param widget_action_id Action id fired on widget events.
-pub fn push(title: &str, key_action_id: u32, widget_action_id: u32) {
-    let c = CString::new(title).unwrap_or_default();
-    unsafe {
-        ffi::host_view_canvas_push(c.as_ptr(), key_action_id, widget_action_id);
-    }
+pub fn push(title: &str, key_action_id: u32, widget_action_id: u32) -> Result<()> {
+    let c = cstring(title)?;
+    check(unsafe { ffi::host_view_canvas_push(c.as_ptr(), key_action_id, widget_action_id) })
 }
 
 /// \brief Read the drawable body area in pixels.
-pub fn body_size() -> (u16, u16) {
+pub fn body_size() -> Result<(u16, u16)> {
     let mut w: u16 = 0;
     let mut h: u16 = 0;
-    unsafe {
-        ffi::host_view_canvas_get_body_size(&mut w, &mut h);
-    }
-    (w, h)
+    check(unsafe { ffi::host_view_canvas_get_body_size(&mut w, &mut h) })?;
+    Ok((w, h))
 }
 
 /// \brief Set the footer hint of the canvas view.
-pub fn set_footer(hint: &str) {
-    if let Ok(c) = CString::new(hint) {
-        unsafe {
-            ffi::host_view_canvas_set_footer(c.as_ptr());
-        }
-    }
+pub fn set_footer(hint: &str) -> Result<()> {
+    let c = cstring(hint)?;
+    check(unsafe { ffi::host_view_canvas_set_footer(c.as_ptr()) })
 }
 
 /// \brief Erase the body to white (queued until `commit`).
-pub fn clear() {
-    unsafe { ffi::host_view_canvas_clear() };
+pub fn clear() -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_clear() })
 }
 
 /// \brief Keep sprite assets across [`clear_ex`] (their playback stops).
-pub const CLEAR_KEEP_SPRITES: u32 = 0x01;
+pub const CLEAR_KEEP_SPRITES: u32 = ffi::HOST_CANVAS_CLEAR_KEEP_SPRITES as u32;
 
 /// \brief Erase the body like [`clear`], with options.
 ///
@@ -100,8 +97,8 @@ pub fn clear_ex(flags: u32) -> Result<()> {
 }
 
 /// \brief Set the text size used by subsequent text draws (1..3).
-pub fn set_text_size(size: u8) {
-    unsafe { ffi::host_view_canvas_set_text_size(size) };
+pub fn set_text_size(size: u8) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_set_text_size(size) })
 }
 
 /// \brief Switch the canvas font to one of the `FONT_*` ids.
@@ -122,29 +119,26 @@ pub fn set_font(font_id: u8) -> Result<()> {
 /// \param text         String to measure.
 /// \param max_width_px Pixel budget.
 /// \param candidates   `FONT_*` ids to consider.
-/// \return The chosen font id, or `None` on invalid input.
-pub fn pick_font_that_fits(text: &str, max_width_px: i16, candidates: &[u8]) -> Option<u8> {
-    let c = CString::new(text).ok()?;
+/// \return The chosen font id, `Err(Error::InvalidArg)` on invalid input.
+pub fn pick_font_that_fits(text: &str, max_width_px: i16, candidates: &[u8]) -> Result<u8> {
+    let c = cstring(text)?;
+    let count = crate::len_u32(candidates.len())?;
     let mut out: u8 = 0;
-    let rc = unsafe {
+    check(unsafe {
         ffi::host_text_pick_font_that_fits(
             c.as_ptr(),
             max_width_px,
             crate::slice_ptr(candidates),
-            candidates.len() as u32,
+            count,
             &mut out,
         )
-    };
-    if rc == ffi::HOST_OK {
-        Some(out)
-    } else {
-        None
-    }
+    })?;
+    Ok(out)
 }
 
 /// \brief Set text color (true = white text for use over black bg).
-pub fn set_text_inverted(inverted: bool) {
-    unsafe { ffi::host_view_canvas_set_text_color(inverted) };
+pub fn set_text_inverted(inverted: bool) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_set_text_color(inverted) })
 }
 
 /// \brief Set the fill ink for subsequent filled shapes (rect, circle, triangle).
@@ -152,82 +146,85 @@ pub fn set_text_inverted(inverted: bool) {
 /// `SHADE_NONE` (0) draws nothing, `SHADE_SOLID` (255, the default) fills solid
 /// black; values between dither an ordered-grey approximation (~64 levels) so the
 /// 1-bpp panel can fake grey fills. Outlines, lines, text and bitmaps stay solid.
-pub fn set_shade(shade: u8) {
-    unsafe { ffi::host_view_canvas_set_shade(shade) };
+pub fn set_shade(shade: u8) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_set_shade(shade) })
 }
 
 /// \brief Draw text at (x, y).
-pub fn draw_text(x: i16, y: i16, text: &str) {
-    if let Ok(c) = CString::new(text) {
-        unsafe {
-            ffi::host_view_canvas_draw_text(x, y, c.as_ptr());
-        }
-    }
+pub fn draw_text(x: i16, y: i16, text: &str) -> Result<()> {
+    let c = cstring(text)?;
+    check(unsafe { ffi::host_view_canvas_draw_text(x, y, c.as_ptr()) })
 }
 
 /// \brief Draw text aligned within (x, y, w).
-pub fn draw_text_aligned(x: i16, y: i16, w: i16, text: &str, align: u8) {
-    if let Ok(c) = CString::new(text) {
-        unsafe {
-            ffi::host_view_canvas_draw_text_aligned(x, y, w, c.as_ptr(), align);
-        }
-    }
+pub fn draw_text_aligned(x: i16, y: i16, w: i16, text: &str, align: u8) -> Result<()> {
+    let c = cstring(text)?;
+    check(unsafe { ffi::host_view_canvas_draw_text_aligned(x, y, w, c.as_ptr(), align) })
 }
 
 /// \brief Draw a rectangle (filled = solid black, else outline).
-pub fn draw_rect(x: i16, y: i16, w: i16, h: i16, filled: bool) {
-    unsafe { ffi::host_view_canvas_draw_rect(x, y, w, h, filled) };
+pub fn draw_rect(x: i16, y: i16, w: i16, h: i16, filled: bool) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_draw_rect(x, y, w, h, filled) })
 }
 
 /// \brief Draw a single pixel.
-pub fn draw_pixel(x: i16, y: i16) {
-    unsafe { ffi::host_view_canvas_draw_pixel(x, y) };
+pub fn draw_pixel(x: i16, y: i16) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_draw_pixel(x, y) })
 }
 
 /// \brief Draw a line between two points.
-pub fn draw_line(x0: i16, y0: i16, x1: i16, y1: i16) {
-    unsafe { ffi::host_view_canvas_draw_line(x0, y0, x1, y1) };
+pub fn draw_line(x0: i16, y0: i16, x1: i16, y1: i16) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_draw_line(x0, y0, x1, y1) })
 }
 
 /// \brief Draw a circle (filled = solid, else outline), radius `r` centred at (x, y).
-pub fn draw_circle(x: i16, y: i16, r: i16, filled: bool) {
-    unsafe { ffi::host_view_canvas_draw_circle(x, y, r, filled) };
+pub fn draw_circle(x: i16, y: i16, r: i16, filled: bool) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_draw_circle(x, y, r, filled) })
 }
 
 /// \brief Draw a triangle through three points (filled = solid, else outline).
-pub fn draw_triangle(x0: i16, y0: i16, x1: i16, y1: i16, x2: i16, y2: i16, filled: bool) {
-    unsafe { ffi::host_view_canvas_draw_triangle(x0, y0, x1, y1, x2, y2, filled) };
+pub fn draw_triangle(
+    x0: i16,
+    y0: i16,
+    x1: i16,
+    y1: i16,
+    x2: i16,
+    y2: i16,
+    filled: bool,
+) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_draw_triangle(x0, y0, x1, y1, x2, y2, filled) })
 }
 
 /// \brief Draw a rounded rectangle (filled = solid, else outline), corner radius `r`.
-pub fn draw_round_rect(x: i16, y: i16, w: i16, h: i16, r: i16, filled: bool) {
-    unsafe { ffi::host_view_canvas_draw_round_rect(x, y, w, h, r, filled) };
+pub fn draw_round_rect(x: i16, y: i16, w: i16, h: i16, r: i16, filled: bool) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_draw_round_rect(x, y, w, h, r, filled) })
 }
 
 /// \brief Draw a 1-bpp bitmap; set bits render black, unset bits are transparent.
 ///
 /// Rows are byte-padded (stride = `(w + 7) / 8`), MSB first. `data` must hold
 /// at least `stride * h` bytes; the host copies it, so it may be reused after.
-pub fn draw_bitmap(x: i16, y: i16, w: i16, h: i16, data: &[u8]) {
-    unsafe { ffi::host_view_canvas_draw_bitmap(x, y, w, h, crate::slice_ptr(data), data.len()) };
+pub fn draw_bitmap(x: i16, y: i16, w: i16, h: i16, data: &[u8]) -> Result<()> {
+    let len = crate::len_u32(data.len())?;
+    check(unsafe { ffi::host_view_canvas_draw_bitmap(x, y, w, h, crate::slice_ptr(data), len) })
 }
 
 /// \brief Draw a horizontal line.
-pub fn hline(x: i16, y: i16, w: i16) {
-    unsafe { ffi::host_view_canvas_hline(x, y, w) };
+pub fn hline(x: i16, y: i16, w: i16) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_hline(x, y, w) })
 }
 
 /// \brief Draw a vertical line.
-pub fn vline(x: i16, y: i16, h: i16) {
-    unsafe { ffi::host_view_canvas_vline(x, y, h) };
+pub fn vline(x: i16, y: i16, h: i16) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_vline(x, y, h) })
 }
 
 /// \brief Flush queued draws to the display.
 ///
 /// \param full_refresh true forces an anti-ghosting full refresh, false
 ///                     triggers a partial refresh.
-pub fn commit(full_refresh: bool) {
-    unsafe { ffi::host_view_canvas_commit(full_refresh) };
+pub fn commit(full_refresh: bool) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_commit(full_refresh) })
 }
 
 /// \brief Start recording draw calls under element `elem_id`.
@@ -245,11 +242,11 @@ pub fn commit(full_refresh: bool) {
 ///
 /// ```ignore
 /// canvas::elem_begin(ELEM_BALL)?;
-/// canvas::draw_circle(0, 0, 6, true);   // recorded relative to (0, 0)
-/// canvas::elem_end();
+/// canvas::draw_circle(0, 0, 6, true)?; // recorded relative to (0, 0)
+/// canvas::elem_end()?;
 /// // per animation step:
-/// canvas::elem_set_offset(ELEM_BALL, x, y);
-/// canvas::commit(false);
+/// canvas::elem_set_offset(ELEM_BALL, x, y)?;
+/// canvas::commit(false)?;
 /// ```
 ///
 /// \return `Ok(())`, `Err` for id 0 or a full element table.
@@ -261,8 +258,8 @@ pub fn elem_begin(elem_id: u32) -> Result<()> {
 ///
 /// Subsequent draw calls are untagged (static background). Switching to
 /// another element via [`elem_begin`] ends the previous one implicitly.
-pub fn elem_end() {
-    unsafe { ffi::host_view_canvas_elem_end() };
+pub fn elem_end() -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_elem_end() })
 }
 
 /// \brief Set an element's offset relative to its recorded coordinates.
@@ -304,6 +301,7 @@ pub fn elem_remove(elem_id: u32) -> Result<()> {
 /// Offset, visibility, z layer and running tweens survive; follow with
 /// [`elem_begin`] plus draw calls to re-record the content in place (live
 /// counters, changing labels).
+/// \return `Ok(())`, `Err` for an unknown element id.
 pub fn elem_clear(elem_id: u32) -> Result<()> {
     check(unsafe { ffi::host_view_canvas_elem_clear(elem_id) })
 }
@@ -347,9 +345,9 @@ pub fn draw_sprite(x: i16, y: i16, sprite: u32) -> Result<()> {
 }
 
 /// \brief Flash-free while animating + one FAST cleanup after idle (default).
-pub const ANIM_REFRESH_AUTO: u8 = 0;
+pub const ANIM_REFRESH_AUTO: u8 = ffi::HOST_CANVAS_ANIM_REFRESH_AUTO as u8;
 /// \brief Never clean up automatically; the plugin manages ghosting itself.
-pub const ANIM_REFRESH_LIGHT: u8 = 1;
+pub const ANIM_REFRESH_LIGHT: u8 = ffi::HOST_CANVAS_ANIM_REFRESH_LIGHT as u8;
 
 /// \brief Configure host-driven animation pacing.
 ///
@@ -378,7 +376,7 @@ pub fn marquee(
     step_px: u16,
     frame_ms: u16,
 ) -> Result<u32> {
-    let c = CString::new(text).unwrap_or_default();
+    let c = cstring(text)?;
     let rc =
         unsafe { ffi::host_view_canvas_marquee(x, y, window_w, c.as_ptr(), step_px, frame_ms) };
     if rc <= 0 {
@@ -387,82 +385,204 @@ pub fn marquee(
     Ok(rc as u32)
 }
 
+/// \brief Most frames [`frames_set`] takes.
+pub const FRAMES_MAX_COUNT: u32 = ffi::HOST_FRAMES_MAX_COUNT as u32;
+/// \brief Shortest frame time of [`frames_play`], in ms.
+pub const FRAMES_MIN_FRAME_MS: u32 = ffi::HOST_FRAMES_MIN_FRAME_MS as u32;
+/// \brief Longest frame time of [`frames_play`], in ms.
+pub const FRAMES_MAX_FRAME_MS: u32 = ffi::HOST_FRAMES_MAX_FRAME_MS as u32;
+/// \brief Frame time of about one partial refresh of the panel, in ms.
+pub const FRAMES_DEFAULT_FRAME_MS: u32 = ffi::HOST_FRAMES_DEFAULT_FRAME_MS as u32;
+
+/// \brief Refresh of the final frame of a frame sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinalRefresh {
+    /// Partial refresh.
+    Partial,
+    /// Full refresh, no ghosting.
+    Full,
+    /// Full once enough partials ran since the last full, else partial.
+    Settle,
+}
+
+impl FinalRefresh {
+    fn raw(self) -> u32 {
+        let raw = match self {
+            FinalRefresh::Partial => ffi::HOST_FRAMES_REFRESH_PARTIAL,
+            FinalRefresh::Full => ffi::HOST_FRAMES_REFRESH_FULL,
+            FinalRefresh::Settle => ffi::HOST_FRAMES_REFRESH_SETTLE,
+        };
+        raw as u32
+    }
+}
+
+/// \brief Bytes of one `width x height` frame: rows padded to whole bytes.
+pub const fn frame_bytes(width: u16, height: u16) -> usize {
+    (width as usize).div_ceil(8) * height as usize
+}
+
+/// \brief Copy the frames for [`frames_play`], replacing the previous ones.
+///
+/// A frame is a 1-bpp bitmap like [`draw_bitmap`] takes (rows byte-padded,
+/// MSB first, set bit = black) of [`frame_bytes`]`(width, height)` bytes;
+/// `bitmaps` holds the frames back to back, at most [`FRAMES_MAX_COUNT`]. The
+/// size is at most the [`body_size`]. The host keeps a copy until the next
+/// call or until the canvas is popped.
+///
+/// \return The number of frames. `Err(Error::InvalidArg)` without a host call
+///         when `bitmaps` is empty or not a whole number of frames; from the
+///         host `Err(Error::InvalidArg)` for a size or count out of range,
+///         `Err(Error::Busy)` while a sequence plays, `Err(Error::NoMemory)`.
+pub fn frames_set(width: u16, height: u16, bitmaps: &[u8]) -> Result<u32> {
+    let frame = frame_bytes(width, height);
+    if frame == 0 || bitmaps.is_empty() || !bitmaps.len().is_multiple_of(frame) {
+        return Err(Error::InvalidArg);
+    }
+    let count = crate::len_u32(bitmaps.len() / frame)?;
+    let len = crate::len_u32(bitmaps.len())?;
+    check(unsafe {
+        ffi::host_frames_set(
+            bitmaps.as_ptr(),
+            len,
+            u32::from(width),
+            u32::from(height),
+            count,
+        )
+    })?;
+    Ok(count)
+}
+
+/// \brief Play a run of the frames from [`frames_set`] as a flip-book.
+///
+/// Shows frames `first`, `first + 1`, ... `first + length - 1` (with
+/// `backward`: counting down from `first`) with their box at body-local
+/// `(x, y)`, each for at least `frame_ms` ([`FRAMES_MIN_FRAME_MS`] to
+/// [`FRAMES_MAX_FRAME_MS`]; [`FRAMES_DEFAULT_FRAME_MS`] is one partial
+/// refresh). A frame replaces its whole box. Then the canvas content shows
+/// again as the final frame, refreshed as `final_refresh`: draw the picture
+/// that should stay before playing.
+///
+/// The firmware owns the pacing and the refreshes: intermediate frames are
+/// flash-free partial refreshes, and a frame advances only once it is on the
+/// panel. Any key press and any view or modal covering the canvas skip to the
+/// final frame; the key still reaches the plugin as usual. Toasts wait while
+/// a sequence runs. [`crate::event::FRAMES_DONE`] fires at the final frame. A
+/// running sequence is replaced without the event.
+///
+/// ```ignore
+/// canvas::draw_bitmap(x, y, W, H, &rest)?;      // the final frame
+/// canvas::commit(false)?;
+/// canvas::frames_set(W, H, &frames)?;
+/// canvas::frames_play(0, 3, false, canvas::FRAMES_DEFAULT_FRAME_MS, x, y,
+///                     canvas::FinalRefresh::Settle)?;
+/// ```
+///
+/// \return `Err(Error::InvalidArg)` for a run outside the frames, a box
+///         outside the body or a frame time out of range, `Err(Error::Busy)`
+///         when the canvas is covered or the display has failed.
+pub fn frames_play(
+    first: u32,
+    length: u32,
+    backward: bool,
+    frame_ms: u32,
+    x: i16,
+    y: i16,
+    final_refresh: FinalRefresh,
+) -> Result<()> {
+    check(unsafe {
+        ffi::host_frames_play(
+            first,
+            length,
+            backward,
+            frame_ms,
+            i32::from(x),
+            i32::from(y),
+            final_refresh.raw(),
+        )
+    })
+}
+
+/// \brief Skip a running frame sequence to its final frame; fires
+///        [`crate::event::FRAMES_DONE`].
+/// \return `Err(Error::NotFound)` when no sequence runs.
+pub fn frames_skip() -> Result<()> {
+    check(unsafe { ffi::host_frames_skip() })
+}
+
+/// \brief Stop a running frame sequence without its final frame or event.
+///
+/// Nothing redraws: the panel keeps the last frame until the next [`commit`].
+pub fn frames_stop() -> Result<()> {
+    check(unsafe { ffi::host_frames_stop() })
+}
+
+/// \brief Index of the frame the running sequence shows, `None` when no
+///        sequence runs.
+pub fn frames_state() -> Option<u32> {
+    u32::try_from(unsafe { ffi::host_frames_state() }).ok()
+}
+
 /// \brief Add a slider widget. Host steps the value on left/right keys.
-pub fn add_slider(widget_id: u32, min: i32, max: i32, initial: i32, step: i32) {
-    unsafe { ffi::host_view_canvas_add_slider(widget_id, min, max, initial, step) };
+pub fn add_slider(widget_id: u32, min: i32, max: i32, initial: i32, step: i32) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_add_slider(widget_id, min, max, initial, step) })
 }
 
 /// \brief Add a T9 text-input widget.
-pub fn add_text(widget_id: u32, max_len: u16, initial: Option<&str>) {
-    let init = initial.and_then(|s| CString::new(s).ok());
-    let ptr = init.as_ref().map_or(core::ptr::null(), |c| c.as_ptr());
-    unsafe { ffi::host_view_canvas_add_text(widget_id, max_len, ptr) };
+pub fn add_text(widget_id: u32, max_len: u16, initial: Option<&str>) -> Result<()> {
+    let init = cstring(initial.unwrap_or(""))?;
+    check(unsafe { ffi::host_view_canvas_add_text(widget_id, max_len, init.as_ptr()) })
 }
 
 /// \brief Add a button widget (Y on focus fires committed event).
-pub fn add_button(widget_id: u32) {
-    unsafe { ffi::host_view_canvas_add_button(widget_id) };
+pub fn add_button(widget_id: u32) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_add_button(widget_id) })
 }
 
 /// \brief Remove a widget from the canvas.
-pub fn remove_widget(widget_id: u32) {
-    unsafe { ffi::host_view_canvas_remove_widget(widget_id) };
+pub fn remove_widget(widget_id: u32) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_remove_widget(widget_id) })
 }
 
 /// \brief Overwrite a slider widget's value (clamped to range).
-pub fn set_value(widget_id: u32, value: i32) {
-    unsafe { ffi::host_view_canvas_set_value(widget_id, value) };
+pub fn set_value(widget_id: u32, value: i32) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_set_value(widget_id, value) })
 }
 
 /// \brief Read a slider widget's current value.
-pub fn get_value(widget_id: u32) -> Option<i32> {
+pub fn get_value(widget_id: u32) -> Result<i32> {
     let mut out: i32 = 0;
-    let rc = unsafe { ffi::host_view_canvas_get_value(widget_id, &mut out) };
-    if rc == ffi::HOST_OK {
-        Some(out)
-    } else {
-        None
-    }
+    check(unsafe { ffi::host_view_canvas_get_value(widget_id, &mut out) })?;
+    Ok(out)
 }
 
 /// \brief Overwrite a text widget's buffer.
-pub fn set_text(widget_id: u32, text: &str) {
-    if let Ok(c) = CString::new(text) {
-        unsafe { ffi::host_view_canvas_set_text(widget_id, c.as_ptr()) };
-    }
+pub fn set_text(widget_id: u32, text: &str) -> Result<()> {
+    let c = cstring(text)?;
+    check(unsafe { ffi::host_view_canvas_set_text(widget_id, c.as_ptr()) })
 }
 
 /// \brief Read a text widget's current buffer.
-pub fn get_text(widget_id: u32, max_len: usize) -> Option<String> {
-    let cap = max_len.saturating_add(1);
-    let mut buf = Vec::<u8>::with_capacity(cap);
-    let rc = unsafe {
-        buf.set_len(cap);
-        ffi::host_view_canvas_get_text(widget_id, buf.as_mut_ptr() as *mut c_char, cap)
-    };
-    if rc < 0 {
-        return None;
-    }
-    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    buf.truncate(end);
-    String::from_utf8(buf).ok()
+pub fn get_text(widget_id: u32, max_len: usize) -> Result<String> {
+    crate::host_read_str(max_len.saturating_add(1), |buf, cap| unsafe {
+        ffi::host_view_canvas_get_text(widget_id, buf, cap)
+    })
 }
 
 /// \brief Focus a widget (0 to clear focus and route all keys to plugin).
-pub fn set_focus(widget_id: u32) {
-    unsafe { ffi::host_view_canvas_set_focus(widget_id) };
+pub fn set_focus(widget_id: u32) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_set_focus(widget_id) })
 }
 
 /// \brief Read the currently focused widget id (0 if none).
-pub fn get_focus() -> u32 {
+pub fn get_focus() -> Result<u32> {
     let mut out: u32 = 0;
-    unsafe { ffi::host_view_canvas_get_focus(&mut out) };
-    out
+    check(unsafe { ffi::host_view_canvas_get_focus(&mut out) })?;
+    Ok(out)
 }
 
 /// \brief Configure the host's key-repeat timing for held keys.
-pub fn set_key_repeat(initial_ms: u16, repeat_ms: u16) {
-    unsafe { ffi::host_view_canvas_set_key_repeat(initial_ms, repeat_ms) };
+pub fn set_key_repeat(initial_ms: u16, repeat_ms: u16) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_set_key_repeat(initial_ms, repeat_ms) })
 }
 
 /// \brief Set the action fired on a canvas long-press (0 to disable).
@@ -470,6 +590,6 @@ pub fn set_key_repeat(initial_ms: u16, repeat_ms: u16) {
 /// Registering a non-zero action opts the canvas into deferred short-press
 /// input: a tap fires the key callback on release while a hold fires this
 /// action (idx = 0, user_data = the ASCII key code) and suppresses the tap.
-pub fn set_long_press_action(action_id: u32) {
-    unsafe { ffi::host_view_canvas_set_long_press_action(action_id) };
+pub fn set_long_press_action(action_id: u32) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_set_long_press_action(action_id) })
 }

@@ -3,7 +3,7 @@
   "translations": {
     "de": {
       "meta.name": "Akku-Widget",
-      "meta.description": "Zeigt live den Akkustand ueber die Host-Power-API."
+      "meta.description": "Zeigt den Akkustand ueber die Host-Power-API."
     }
   }
 }

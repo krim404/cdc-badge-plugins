@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "author": "krim",
   "icon": "info",
-  "host_api_level_min": "0.8",
-  "linear_memory_kb": 128,
+  "host_api_level_min": "0.9",
+  "linear_memory_kb": 192,
   "i18n": {
     "default_language": "en",
     "meta": {
@@ -21,16 +21,21 @@
       },
       "done": {
         "en": "SDK probe done"
+      },
+      "status": {
+        "en": "Results on the serial console"
       }
     }
   },
   "capabilities": {
     "wifi": true,
     "ble": true,
+    "ble_service_uuids": ["0ff0eedd-ccbb-aa99-8877-665544332211"],
     "http": true,
     "socket": true,
     "display_lowlevel": true,
     "sao": true,
+    "grove": true,
     "pixel_strip": true,
     "usb_cdc": true,
     "vfat": true,

@@ -1,21 +1,24 @@
 name: Deploy GitHub Pages
 
+# Publishes the web installer with the files of a GitHub release. The release
+# workflow calls this after publishing a tag; a manual run redeploys a tag.
 on:
-  push:
-    tags: ['v*']
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag whose files the installer serves
+        required: true
+        type: string
 
 permissions:
   contents: read
   pages: write
   id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: true
-
-env:
-  BINARYEN_VERSION: version_119
 
 jobs:
   deploy:
@@ -23,47 +26,33 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: true
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-
-      - name: Install wasm-opt
-        run: |
-          set -euo pipefail
-          curl -L "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" | tar xz
-          sudo cp "binaryen-${BINARYEN_VERSION}/bin/wasm-opt" /usr/local/bin/
-
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15"
 
-      - name: Resolve version
-        id: tag
+      - name: Download and verify the release files
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GIT_REF: ${{ github.ref }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          if [[ "$GIT_REF" == refs/tags/* ]]; then
-            TAG="${GIT_REF#refs/tags/}"
-          else
-            TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName' 2>/dev/null || true)
-            [ -z "$TAG" ] || [ "$TAG" = "null" ] && TAG="v0.0.0-dev"
-          fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-
-      - name: Build all plugins
-        run: ./tools/build_all.sh
+          gh release download "${TAG}" --repo "${REPO}" --dir dist
+          (cd dist && sha256sum -c SHA256SUMS)
 
       - name: Assemble Pages site
         env:
-          TAG: ${{ steps.tag.outputs.tag }}
+          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           mkdir -p _site/dist
@@ -77,11 +66,17 @@ jobs:
             --version "${TAG}" \
             --out _site/catalog.json
 
-      - uses: actions/configure-pages@v6
+      - name: Check that the served files are the release files
+        run: |
+          set -euo pipefail
+          cd _site/dist
+          grep -E '\.(wasm|meta\.json|lang\.json)$' ../../dist/SHA256SUMS | sha256sum -c
 
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: _site
 
       - id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

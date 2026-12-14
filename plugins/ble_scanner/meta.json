@@ -3,20 +3,17 @@
   "version": "0.1.0",
   "author": "krim",
   "icon": "sensor",
-  "host_api_level_min": "0.7",
-  "linear_memory_kb": 64,
+  "host_api_level_min": "0.9",
+  "linear_memory_kb": 192,
   "i18n": {
     "default_language": "en",
     "meta": {
       "name": { "en": "BLE Scanner" },
-      "description": { "en": "Continuously scans for BLE devices, sorted by RSSI with a per-device sighting counter." }
+      "description": { "en": "Scans for BLE devices every 60 s, listed in order of first sighting with a per-device sighting counter." }
     },
     "strings": {
-      "title":    { "en": "BLE Scanner" },
       "empty":    { "en": "Scanning..." },
       "disabled": { "en": "BLE is disabled" },
-      "seen":     { "en": "Seen" },
-      "rssi":     { "en": "RSSI" },
       "type_pub": { "en": "public" },
       "type_rnd": { "en": "random" }
     }

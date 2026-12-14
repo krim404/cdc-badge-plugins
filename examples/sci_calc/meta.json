@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "author": "krim",
   "icon": "info",
-  "host_api_level_min": "0.7",
-  "linear_memory_kb": 96,
+  "host_api_level_min": "0.9",
+  "linear_memory_kb": 192,
   "i18n": {
     "default_language": "en",
     "meta": {
@@ -34,7 +34,7 @@
       "err_overflow": { "en": "Overflow" },
       "saved": { "en": "Saved:" },
       "empty": { "en": "No history" },
-      "hint": { "en": "lgY:Menu lgN:Clr N+Y:Exit" }
+      "hint": { "en": "lgY:Menu lg9:Clr lgN:Exit" }
     }
   },
   "capabilities": {

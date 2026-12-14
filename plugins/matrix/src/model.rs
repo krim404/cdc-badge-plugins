@@ -1,6 +1,7 @@
 //! \file
 //! \brief Plain data types for the Matrix client and small pure helpers.
 
+use crate::crypto::Rotation;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -23,8 +24,7 @@ pub struct Session {
     pub token: String,
     /// Full MXID returned by `/login` (`@user:server`), used for the self echo.
     pub user_id: String,
-    /// Device id from `/login`; consumed by E2EE key upload in a later phase.
-    #[allow(dead_code)]
+    /// Device id from `/login`, signed into the uploaded device keys.
     pub device_id: String,
     /// `next_batch` sync token; empty means "no sync yet" (initial sync).
     pub next_batch: String,
@@ -37,12 +37,14 @@ pub struct EncInfo {
     pub ciphertext: String,
     /// Sender device curve25519 key from the event content, empty if absent.
     pub sender_key: String,
+    /// True once the key backup was asked for this session's key.
+    pub backup_tried: bool,
 }
 
 /// One displayed timeline message.
 #[derive(Clone)]
 pub struct Message {
-    /// Short sender (localpart of the MXID).
+    /// Sender MXID as the server reported it.
     pub sender: String,
     /// Plaintext body (UTF-8). Empty + `encrypted` means not yet decryptable.
     pub body: String,
@@ -58,6 +60,8 @@ pub struct Room {
     pub id: String,
     pub name: String,
     pub encrypted: bool,
+    /// Outbound session rotation from the room's `m.room.encryption` state.
+    pub rotation: Rotation,
     pub messages: Vec<Message>,
     /// Joined member MXIDs, used to address E2EE room-key distribution.
     pub members: Vec<String>,
@@ -70,6 +74,8 @@ pub struct Room {
     pub is_dm: bool,
     /// True for a pending invitation (rooms.invite) not yet joined.
     pub invited: bool,
+    /// MXID that sent the pending invitation, empty when unknown.
+    pub inviter: String,
 }
 
 impl Room {
@@ -78,12 +84,14 @@ impl Room {
             name: id.clone(),
             id,
             encrypted: false,
+            rotation: Rotation::default(),
             messages: Vec::new(),
             members: Vec::new(),
             last_ts: 0,
             unread: false,
             is_dm: false,
             invited: false,
+            inviter: String::new(),
         }
     }
 }
@@ -120,10 +128,7 @@ mod tests {
         assert_eq!(buf.len(), 3);
         assert_eq!(buf[0].body, "2");
         assert_eq!(buf[2].body, "4");
-    }
 
-    #[test]
-    fn push_messages_below_retain_keeps_all() {
         let mut buf = Vec::new();
         push_messages(&mut buf, alloc::vec![msg("x"), msg("y")], 10);
         assert_eq!(buf.len(), 2);

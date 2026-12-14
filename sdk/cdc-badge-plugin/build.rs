@@ -1,10 +1,48 @@
-//! Generate Rust constants from sdk/host_api.h so the SDK never drifts from
-//! the C-side definition. Run automatically by cargo before each build.
+//! Generate the raw bindings from sdk/host_api.h, as the WASM build sees it
+//! (`__wasm__` defined): a constant for every numeric `#define`, an
+//! `extern "C"` declaration for every `host_*` function and compile-time
+//! layout checks for every struct the API defines. Anything the parser does
+//! not understand fails the build.
 
 use std::collections::HashMap;
 use std::env;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
+
+/// Rust type of each C struct the host API defines, as seen from `crate::ffi`.
+const STRUCTS: &[(&str, &str)] = &[
+    ("struct host_tm", "HostTm"),
+    ("host_alarm_t", "HostAlarm"),
+    ("wifi_scan_result_t", "WifiScanRaw"),
+    ("ble_char_def_t", "crate::ble::CharDef"),
+    ("ble_service_def_t", "ServiceDefRaw"),
+    ("ble_scan_result_t", "ScanResultRaw"),
+    ("ble_remote_char_t", "crate::ble::RemoteChar"),
+    ("ui_item_t", "UiItem"),
+    ("host_anim_t", "HostAnim"),
+];
+
+/// Constant name prefixes whose values the SDK uses as `u8`.
+const U8_PREFIXES: &[&str] = &["UI_ICON_", "LOG_LEVEL_"];
+
+/// Pragma that puts every header function into the import module `cdc`, the
+/// module of the generated `extern` block.
+const IMPORT_MODULE_PUSH: &str =
+    "pragma clang attribute push(__attribute__((import_module(\"cdc\"))), apply_to = function)";
+
+/// wasm32 pointer size in bytes.
+const POINTER_BYTES: u64 = 4;
+
+const RUST_KEYWORDS: &[&str] = &[
+    "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate",
+    "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if", "impl",
+    "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref",
+    "return", "self", "static", "struct", "super", "trait", "true", "try", "type", "typeof",
+    "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
+];
+
+type Defines = HashMap<String, (i64, bool)>;
 
 fn main() {
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
@@ -13,89 +51,471 @@ fn main() {
 
     let header = fs::read_to_string(&header_path)
         .unwrap_or_else(|e| panic!("read {}: {}", header_path.display(), e));
+    let out = generate(&header);
 
-    let prefixes = [
-        "UI_ICON_",
-        "HOST_OK",
-        "HOST_ERR_",
-        "LOG_LEVEL_",
-        "HOST_EXT_FEATURE_",
-        "HOST_MSG_",
-        "HOST_VCARD_",
-        "HOST_SURFACE_",
-        "HOST_SPRITE_",
-        "HOST_ANIM_",
-        "HOST_EASE_",
-        "HOST_CANVAS_ANIM_",
-    ];
-
-    let mut values: HashMap<String, String> = HashMap::new();
-    let mut order: Vec<String> = Vec::new();
-
-    for raw in header.lines() {
-        let line = raw.trim();
-        let Some(rest) = line.strip_prefix("#define ") else {
-            continue;
-        };
-        let mut parts = rest.splitn(2, |c: char| c.is_whitespace());
-        let name = parts.next().unwrap_or("").trim().to_string();
-        let Some(value_part) = parts.next() else {
-            continue;
-        };
-        if !prefixes.iter().any(|p| name.starts_with(p)) {
-            continue;
-        }
-        let value = value_part
-            .split("/*")
-            .next()
-            .unwrap_or("")
-            .split("//")
-            .next()
-            .unwrap_or("")
-            .trim()
-            .trim_end_matches(';')
-            .trim()
-            .to_string();
-        values.insert(name.clone(), value);
-        order.push(name);
-    }
-
-    let mut out = String::new();
-    out.push_str("// Auto-generated from sdk/host_api.h - do not edit by hand.\n");
-    for name in &order {
-        let raw = values.get(name).unwrap();
-        let rendered = render_value(raw, &values, name).unwrap_or_else(|| raw.clone());
-        let rust_type = if name.starts_with("UI_ICON_") || name.starts_with("LOG_LEVEL_") {
-            "u8"
-        } else {
-            "core::ffi::c_int"
-        };
-        out.push_str(&format!(
-            "pub const {}: {} = {};\n",
-            name, rust_type, rendered
-        ));
-    }
-
-    let out_dir = env::var("OUT_DIR").unwrap();
-    let dest = PathBuf::from(out_dir).join("host_api_consts.rs");
-    fs::write(&dest, out).expect("write host_api_consts.rs");
+    let dest = PathBuf::from(env::var("OUT_DIR").unwrap()).join("host_api.rs");
+    fs::write(&dest, out).expect("write host_api.rs");
 }
 
-fn render_value(value: &str, all: &HashMap<String, String>, _self_name: &str) -> Option<String> {
-    let v = value.trim();
-    if v.starts_with("0x") || v.starts_with("0X") {
-        return Some(v.to_string());
+fn generate(header: &str) -> String {
+    let code = preprocess(&strip_comments(header));
+    let mut defines: Defines = HashMap::new();
+    let mut consts = String::new();
+    let mut body = String::new();
+
+    for line in code.lines() {
+        if let Some(rest) = line.strip_prefix("#define ") {
+            if let Some((name, value, unsigned)) = parse_define(rest, &defines) {
+                let ty = const_type(&name, value, unsigned);
+                writeln!(consts, "pub const {name}: {ty} = {value};").unwrap();
+                if defines.insert(name.clone(), (value, unsigned)).is_some() {
+                    panic!("host_api.h: {name} defined twice");
+                }
+            }
+        } else {
+            body.push_str(line);
+            body.push('\n');
+        }
     }
-    if v.chars()
-        .all(|c| c.is_ascii_digit() || c == '-' || c == '+')
-    {
-        return Some(v.to_string());
+
+    let (rest, structs) = take_structs(&body, &defines);
+    let mut out = String::from("// Generated by build.rs from sdk/host_api.h. Do not edit.\n");
+    out.push_str(&consts);
+    out.push_str("\n#[link(wasm_import_module = \"cdc\")]\nextern \"C\" {\n");
+    for f in parse_functions(&rest) {
+        out.push_str(&f);
     }
-    if let Some(_other) = all.get(v) {
-        return Some(v.to_string());
+    out.push_str("}\n");
+    for (c_name, fields) in &structs {
+        out.push_str(&layout_checks(c_name, fields));
     }
-    if v.starts_with('(') && v.ends_with(')') {
-        return Some(v.to_string());
+    out
+}
+
+fn strip_comments(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    while let Some(c) = rest.chars().next() {
+        if let Some(after) = rest.strip_prefix("/*") {
+            let end = after.find("*/").expect("host_api.h: unterminated comment");
+            out.extend(after[..end].chars().filter(|&c| c == '\n'));
+            rest = &after[end + 2..];
+        } else if let Some(after) = rest.strip_prefix("//") {
+            rest = &after[after.find('\n').unwrap_or(after.len())..];
+        } else if c == '"' {
+            let end = rest[1..]
+                .find('"')
+                .expect("host_api.h: unterminated string")
+                + 2;
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
     }
-    None
+    out
+}
+
+/// Keep the lines the WASM build compiles (`__wasm__` defined, `__cplusplus`
+/// not), trimmed.
+fn preprocess(src: &str) -> String {
+    let mut active: Vec<bool> = Vec::new();
+    let mut out = String::new();
+    for raw in src.lines() {
+        let line = raw.trim();
+        if line.ends_with('\\') {
+            panic!("host_api.h: multi-line macro not supported: {line}");
+        }
+        let enabled = active.iter().all(|&a| a);
+        match line.strip_prefix('#').map(str::trim_start) {
+            Some(d) if d.starts_with("ifndef ") => active.push(true),
+            Some("ifdef __cplusplus") => active.push(false),
+            Some("if defined(__wasm__)") => active.push(true),
+            Some(d) if d.starts_with("if") || d.starts_with("elif") => {
+                panic!("host_api.h: unsupported condition #{d}")
+            }
+            Some("else") => {
+                let top = active.last_mut().expect("host_api.h: #else without #if");
+                *top = !*top;
+            }
+            Some("endif") => {
+                active.pop().expect("host_api.h: #endif without #if");
+            }
+            Some(d) if d.starts_with("include ") => {}
+            Some(IMPORT_MODULE_PUSH | "pragma clang attribute pop") => {}
+            Some(d) if !d.starts_with("define ") => panic!("host_api.h: unsupported #{d}"),
+            _ if enabled => {
+                out.push_str(line);
+                out.push('\n');
+            }
+            _ => {}
+        }
+    }
+    if !active.is_empty() {
+        panic!("host_api.h: unterminated #if");
+    }
+    out
+}
+
+/// Parse `NAME value`; string-valued and empty macros yield `None`.
+fn parse_define(rest: &str, known: &Defines) -> Option<(String, i64, bool)> {
+    let mut parts = rest.splitn(2, char::is_whitespace);
+    let name = parts.next().unwrap().to_string();
+    if name.contains('(') {
+        panic!("host_api.h: function-like macro {name} not supported");
+    }
+    let value = parts.next().map(str::trim).unwrap_or("");
+    if value.is_empty() || value.starts_with('"') {
+        return None;
+    }
+    let mut expr = Expr {
+        tokens: tokenize(value),
+        pos: 0,
+        known,
+        unsigned: false,
+    };
+    let v = expr.or();
+    if expr.pos != expr.tokens.len() {
+        panic!("host_api.h: cannot evaluate {name} = {value}");
+    }
+    Some((name, v, expr.unsigned))
+}
+
+fn const_type(name: &str, value: i64, unsigned: bool) -> &'static str {
+    if U8_PREFIXES.iter().any(|p| name.starts_with(p)) {
+        assert!((0..=0xFF).contains(&value), "{name} does not fit u8");
+        "u8"
+    } else if unsigned || value > i64::from(i32::MAX) {
+        assert!(
+            (0..=0xFFFF_FFFF).contains(&value),
+            "{name} does not fit u32"
+        );
+        "u32"
+    } else {
+        assert!(value >= i64::from(i32::MIN), "{name} does not fit c_int");
+        "core::ffi::c_int"
+    }
+}
+
+fn tokenize(s: &str) -> Vec<String> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+        } else if c.is_ascii_alphanumeric() || c == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            tokens.push(chars[start..i].iter().collect());
+        } else if c == '<' && chars.get(i + 1) == Some(&'<') {
+            tokens.push("<<".into());
+            i += 2;
+        } else {
+            tokens.push(c.to_string());
+            i += 1;
+        }
+    }
+    tokens
+}
+
+/// Integer constant expression: literals, known macros, casts, unary `-`,
+/// `<<` and `|`. Tracks whether any operand is unsigned.
+struct Expr<'a> {
+    tokens: Vec<String>,
+    pos: usize,
+    known: &'a Defines,
+    unsigned: bool,
+}
+
+impl Expr<'_> {
+    fn peek(&self, ahead: usize) -> Option<&str> {
+        self.tokens.get(self.pos + ahead).map(String::as_str)
+    }
+
+    fn next(&mut self) -> String {
+        let t = self.tokens.get(self.pos).cloned();
+        self.pos += 1;
+        t.unwrap_or_else(|| panic!("host_api.h: truncated expression {:?}", self.tokens))
+    }
+
+    fn or(&mut self) -> i64 {
+        let mut v = self.shift();
+        while self.peek(0) == Some("|") {
+            self.pos += 1;
+            v |= self.shift();
+        }
+        v
+    }
+
+    fn shift(&mut self) -> i64 {
+        let mut v = self.unary();
+        while self.peek(0) == Some("<<") {
+            self.pos += 1;
+            v <<= self.unary();
+        }
+        v
+    }
+
+    fn unary(&mut self) -> i64 {
+        let t = self.next();
+        match t.as_str() {
+            "-" => -self.unary(),
+            "(" if self.peek(0).is_some_and(|n| n.ends_with("_t")) && self.peek(1) == Some(")") => {
+                let ty = self.next();
+                self.pos += 1;
+                self.unsigned |= ty.starts_with('u');
+                self.unary()
+            }
+            "(" => {
+                let v = self.or();
+                assert_eq!(
+                    self.next(),
+                    ")",
+                    "host_api.h: missing ')' in {:?}",
+                    self.tokens
+                );
+                v
+            }
+            _ if t.starts_with(|c: char| c.is_ascii_digit()) => self.literal(&t),
+            _ => {
+                let (v, unsigned) = *self
+                    .known
+                    .get(&t)
+                    .unwrap_or_else(|| panic!("host_api.h: unknown name {t} in a #define"));
+                self.unsigned |= unsigned;
+                v
+            }
+        }
+    }
+
+    fn literal(&mut self, t: &str) -> i64 {
+        let digits = t.trim_end_matches(['u', 'U']);
+        self.unsigned |= digits.len() != t.len();
+        let parsed = if let Some(hex) = digits.strip_prefix("0x").or(digits.strip_prefix("0X")) {
+            i64::from_str_radix(hex, 16)
+        } else if digits.len() > 1 && digits.starts_with('0') {
+            i64::from_str_radix(&digits[1..], 8)
+        } else {
+            digits.parse()
+        };
+        parsed.unwrap_or_else(|_| panic!("host_api.h: bad literal {t}"))
+    }
+}
+
+struct Field {
+    name: String,
+    size: u64,
+    align: u64,
+}
+
+/// Remove the struct definitions from `body`; return the rest and the
+/// definitions with their fields.
+fn take_structs(body: &str, defines: &Defines) -> (String, Vec<(String, Vec<Field>)>) {
+    let mut rest = String::new();
+    let mut structs = Vec::new();
+    let mut src = body;
+    while let Some(open) = src.find('{') {
+        let stmt_start = src[..open].rfind(';').map_or(0, |i| i + 1);
+        let decl = src[stmt_start..open]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let close = open
+            + src[open..]
+                .find('}')
+                .expect("host_api.h: unterminated struct");
+        let after = &src[close + 1..];
+        let semi = after.find(';').expect("host_api.h: struct without ';'");
+        let fields = src[open + 1..close]
+            .split(';')
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+            .map(|f| parse_field(f, defines))
+            .collect();
+        let tail = after[..semi].trim();
+        let c_name = match decl.as_str() {
+            "typedef struct" => tail.to_string(),
+            d if d.starts_with("struct ") && tail.is_empty() => d.to_string(),
+            d => panic!("host_api.h: unsupported struct declaration {d} {{..}} {tail}"),
+        };
+        rest.push_str(&src[..stmt_start]);
+        structs.push((c_name, fields));
+        src = &after[semi + 1..];
+    }
+    rest.push_str(src);
+    (rest, structs)
+}
+
+fn parse_field(decl: &str, defines: &Defines) -> Field {
+    let (decl, count) = match decl.split_once('[') {
+        Some((head, dim)) => {
+            let dim = dim.trim_end_matches(']').trim();
+            let n = dim
+                .parse::<u64>()
+                .ok()
+                .or_else(|| defines.get(dim).map(|&(v, _)| v as u64))
+                .unwrap_or_else(|| panic!("host_api.h: bad array size {dim}"));
+            (head, n)
+        }
+        None => (decl, 1),
+    };
+    let (ty, name) = split_decl(decl);
+    let elem = if ty.ends_with('*') {
+        POINTER_BYTES
+    } else {
+        c_size(&ty).unwrap_or_else(|| panic!("host_api.h: unknown field type {ty}"))
+    };
+    Field {
+        name: name.unwrap_or_else(|| panic!("host_api.h: unnamed field {decl}")),
+        size: elem * count,
+        align: elem,
+    }
+}
+
+fn c_size(ty: &str) -> Option<u64> {
+    Some(match ty {
+        "char" | "bool" | "uint8_t" | "int8_t" => 1,
+        "uint16_t" | "int16_t" => 2,
+        "uint32_t" | "int32_t" | "int" | "size_t" => 4,
+        "uint64_t" | "int64_t" => 8,
+        _ => return None,
+    })
+}
+
+/// Split a declaration into its type (stars attached, single spaces) and its
+/// name; `None` for an unnamed parameter.
+fn split_decl(decl: &str) -> (String, Option<String>) {
+    let norm = decl
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(" *", "*");
+    let split = norm.rfind([' ', '*']);
+    let (ty, name) = match split {
+        Some(i) => (norm[..=i].trim_end().to_string(), norm[i + 1..].to_string()),
+        None => (norm.clone(), String::new()),
+    };
+    let unnamed = name.is_empty()
+        || c_size(&name).is_some()
+        || ty == "const"
+        || ty == "struct"
+        || STRUCTS.iter().any(|(c, _)| *c == name);
+    if unnamed {
+        (norm, None)
+    } else {
+        (ty, Some(name))
+    }
+}
+
+fn layout_checks(c_name: &str, fields: &[Field]) -> String {
+    let rust = STRUCTS
+        .iter()
+        .find(|(c, _)| *c == c_name)
+        .map(|(_, r)| *r)
+        .unwrap_or_else(|| panic!("host_api.h: no Rust type for {c_name} in build.rs STRUCTS"));
+    let mut out = format!(
+        "\n// Layout of `{c_name}` on wasm32.\n#[cfg(target_arch = \"wasm32\")]\nconst _: () = {{\n"
+    );
+    let mut offset: u64 = 0;
+    let mut align: u64 = 1;
+    for f in fields {
+        offset = offset.next_multiple_of(f.align);
+        let name = &f.name;
+        writeln!(
+            out,
+            "    assert!(core::mem::offset_of!({rust}, {name}) == {offset});"
+        )
+        .unwrap();
+        offset += f.size;
+        align = align.max(f.align);
+    }
+    let size = offset.next_multiple_of(align);
+    writeln!(
+        out,
+        "    assert!(core::mem::size_of::<{rust}>() == {size});"
+    )
+    .unwrap();
+    out.push_str("};\n");
+    out
+}
+
+fn parse_functions(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for stmt in src.split(';') {
+        let stmt = stmt.split_whitespace().collect::<Vec<_>>().join(" ");
+        if stmt.is_empty() {
+            continue;
+        }
+        let (head, args) = stmt
+            .strip_suffix(')')
+            .and_then(|s| s.split_once('('))
+            .unwrap_or_else(|| panic!("host_api.h: unexpected statement {stmt}"));
+        let (ret, name) = split_decl(head);
+        let name = name.filter(|n| n.starts_with("host_"));
+        let name = name.unwrap_or_else(|| panic!("host_api.h: unexpected statement {stmt}"));
+        let params: Vec<String> = match args.trim() {
+            "" | "void" => Vec::new(),
+            a => a
+                .split(',')
+                .enumerate()
+                .map(|(i, p)| param(p, i, &name))
+                .collect(),
+        };
+        let ret = match ret.as_str() {
+            "void" => String::new(),
+            other => format!(" -> {}", rust_type(other, &name)),
+        };
+        out.push(format!("    pub fn {name}({}){ret};\n", params.join(", ")));
+    }
+    out
+}
+
+fn param(decl: &str, index: usize, func: &str) -> String {
+    let (decl, array) = match decl.split_once('[') {
+        Some((head, _)) => (head, true),
+        None => (decl, false),
+    };
+    let (mut ty, name) = split_decl(decl);
+    if array {
+        ty.push('*');
+    }
+    let mut name = name.unwrap_or_else(|| format!("arg{index}"));
+    if RUST_KEYWORDS.contains(&name.as_str()) {
+        name.push('_');
+    }
+    format!("{name}: {}", rust_type(&ty, func))
+}
+
+fn rust_type(c: &str, func: &str) -> String {
+    if let Some(base) = c.strip_suffix('*') {
+        return match base.strip_prefix("const ") {
+            Some(pointee) => format!("*const {}", rust_type(pointee, func)),
+            None => format!("*mut {}", rust_type(base, func)),
+        };
+    }
+    let mapped = match c {
+        "char" => "core::ffi::c_char",
+        "bool" => "bool",
+        "int" => "core::ffi::c_int",
+        "size_t" => "usize",
+        "uint8_t" => "u8",
+        "int8_t" => "i8",
+        "uint16_t" => "u16",
+        "int16_t" => "i16",
+        "uint32_t" => "u32",
+        "int32_t" => "i32",
+        "uint64_t" => "u64",
+        "int64_t" => "i64",
+        _ => STRUCTS
+            .iter()
+            .find(|(name, _)| *name == c)
+            .map(|(_, rust)| *rust)
+            .unwrap_or_else(|| panic!("host_api.h: unknown type `{c}` in {func}")),
+    };
+    mapped.to_string()
 }

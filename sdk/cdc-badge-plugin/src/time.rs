@@ -2,6 +2,7 @@
 //! \brief Time and RTC access.
 
 use crate::ffi::{self, HostTm};
+use crate::{check, Result};
 
 /// \brief Monotonic uptime in milliseconds since boot.
 /// \return Milliseconds elapsed since the badge powered on.
@@ -40,8 +41,8 @@ pub struct LocalTime {
 }
 
 /// \brief Read the current local time.
-/// \return The decomposed time, or `None` if the RTC has no value yet.
-pub fn local_time() -> Option<LocalTime> {
+/// \return The decomposed time, or `Err` without a clock.
+pub fn local_time() -> Result<LocalTime> {
     let mut tm = HostTm {
         year: 0,
         month: 0,
@@ -51,18 +52,14 @@ pub fn local_time() -> Option<LocalTime> {
         second: 0,
         weekday: 0,
     };
-    let rc = unsafe { ffi::host_local_time(&mut tm) };
-    if rc == 0 {
-        Some(LocalTime {
-            year: tm.year,
-            month: tm.month,
-            day: tm.day,
-            hour: tm.hour,
-            minute: tm.minute,
-            second: tm.second,
-            weekday: tm.weekday,
-        })
-    } else {
-        None
-    }
+    check(unsafe { ffi::host_local_time(&mut tm) })?;
+    Ok(LocalTime {
+        year: tm.year,
+        month: tm.month,
+        day: tm.day,
+        hour: tm.hour,
+        minute: tm.minute,
+        second: tm.second,
+        weekday: tm.weekday,
+    })
 }

@@ -12,6 +12,7 @@ members = [
     "examples/mini_messenger",
     "examples/print_counter",
     "plugins/home_assistant",
+    "plugins/congress",
     "plugins/matrix",
     "plugins/grove_led",
     "plugins/name_badge",

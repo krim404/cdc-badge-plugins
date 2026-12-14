@@ -6,7 +6,9 @@
       "menu_inbox": "Posteingang",
       "compose": "Nachricht",
       "received": "Neue Nachricht",
-      "empty_inbox": "Noch keine Nachrichten"
+      "empty_inbox": "Noch keine Nachrichten",
+      "receive_off": "Empfang nicht verfügbar",
+      "send_failed": "Nicht gesendet"
     }
   }
 }

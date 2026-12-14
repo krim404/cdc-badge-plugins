@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""Generate catalog.json from every plugin manifest in the repo.
+"""Generate catalog.json for the web installer from the shipped plugins.
 
-Scans both `examples/*/meta.json` (demo plugins) and `plugins/*/meta.json`
-(shipped plugins) and emits a single catalog consumed by the web flasher.
+The catalog lists every `plugins/*/meta.json` except the plugins in
+CATALOG_EXCLUDED. Examples (`examples/`) and the excluded plugins are built
+and published like the others and are installed by hand (`tools/upload.py`
+in the firmware repo). Each file the installer downloads is listed with its
+SHA-256 and byte size, taken from the built files in the dist directory.
 """
 
 import argparse
+import hashlib
 import json
-import os
 import sys
 from pathlib import Path
+
+# Plugins in plugins/ that are not offered by the web installer.
+CATALOG_EXCLUDED = {"sdk_probe"}
 
 
 def load_manifest(meta_path: Path) -> dict:
@@ -23,31 +29,32 @@ def english(field) -> str:
     return str(field)
 
 
+def add_file(entry: dict, kind: str, path: Path, url: str) -> None:
+    """Add `<kind>_url`, `<kind>_sha256` (lowercase hex) and `<kind>_size`
+    (bytes) of the built file `path` to a catalog entry."""
+    data = path.read_bytes()
+    entry[f"{kind}_url"] = url
+    entry[f"{kind}_sha256"] = hashlib.sha256(data).hexdigest()
+    entry[f"{kind}_size"] = len(data)
+
+
 def build_catalog(repo_root: Path, release_base_url: str, version: str,
                   dist_dir: Path) -> dict:
-    plugin_dirs: list[Path] = []
-    for top in ("examples", "plugins"):
-        top_dir = repo_root / top
-        if not top_dir.is_dir():
-            continue
-        plugin_dirs.extend(sorted(p for p in top_dir.iterdir() if p.is_dir()))
-
-    seen_ids: set[str] = set()
     plugins = []
-    for plugin_dir in plugin_dirs:
+    for plugin_dir in sorted(p for p in (repo_root / "plugins").iterdir() if p.is_dir()):
         meta_path = plugin_dir / "meta.json"
         if not meta_path.is_file():
             continue
         manifest = load_manifest(meta_path)
         plugin_id = manifest["id"]
-        if plugin_id in seen_ids:
-            raise SystemExit(f"duplicate plugin id '{plugin_id}' across examples/ and plugins/")
-        seen_ids.add(plugin_id)
-        i18n_meta = manifest.get("i18n", {}).get("meta", {})
+        if plugin_id in CATALOG_EXCLUDED:
+            continue
         wasm_path = dist_dir / f"{plugin_id}.wasm"
-        wasm_size_kb = None
-        if wasm_path.is_file():
-            wasm_size_kb = (wasm_path.stat().st_size + 1023) // 1024
+        dist_meta_path = dist_dir / f"{plugin_id}.meta.json"
+        for built in (wasm_path, dist_meta_path):
+            if not built.is_file():
+                raise SystemExit(f"{plugin_id}: {built} is missing, run tools/build_all.sh first")
+        i18n_meta = manifest.get("i18n", {}).get("meta", {})
         entry = {
             "id": plugin_id,
             "version": manifest.get("version", "0.0.0"),
@@ -55,18 +62,16 @@ def build_catalog(repo_root: Path, release_base_url: str, version: str,
             "name": english(i18n_meta.get("name", plugin_id)),
             "description": english(i18n_meta.get("description", "")),
             "icon": manifest.get("icon", "info"),
-            "host_api_level_min": manifest.get("host_api_level_min", "0.8"),
+            "host_api_level_min": manifest.get("host_api_level_min", "0.9"),
             "linear_memory_kb": manifest.get("linear_memory_kb", 64),
             "capabilities": manifest.get("capabilities", {}),
             "prerequisites": manifest.get("prerequisites", {}),
-            "wasm_url": f"{release_base_url}/{plugin_id}.wasm",
-            "meta_url": f"{release_base_url}/{plugin_id}.meta.json",
         }
-        if wasm_size_kb is not None:
-            entry["wasm_size_kb"] = wasm_size_kb
-        lang_path = plugin_dir / f"{plugin_id}.lang.json"
+        add_file(entry, "wasm", wasm_path, f"{release_base_url}/{plugin_id}.wasm")
+        add_file(entry, "meta", dist_meta_path, f"{release_base_url}/{plugin_id}.meta.json")
+        lang_path = dist_dir / f"{plugin_id}.lang.json"
         if lang_path.is_file():
-            entry["lang_url"] = f"{release_base_url}/{plugin_id}.lang.json"
+            add_file(entry, "lang", lang_path, f"{release_base_url}/{plugin_id}.lang.json")
         plugins.append(entry)
 
     return {
@@ -87,7 +92,7 @@ def main() -> int:
     parser.add_argument("--out", default="catalog.json",
                         help="Output file path (default: catalog.json)")
     parser.add_argument("--dist", default="dist",
-                        help="Directory holding built <id>.wasm files (default: dist)")
+                        help="Directory holding the files built by tools/build_all.sh (default: dist)")
     args = parser.parse_args()
 
     repo_root = Path(args.repo_root).resolve()

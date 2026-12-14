@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "author": "krim",
   "icon": "paragraph",
-  "host_api_level_min": "0.8",
-  "linear_memory_kb": 128,
+  "host_api_level_min": "0.9",
+  "linear_memory_kb": 320,
   "i18n": {
     "default_language": "en",
     "meta": {
@@ -36,6 +36,12 @@
       },
       "print_failed": {
         "en": "Print failed"
+      },
+      "empty_text": {
+        "en": "Nothing to print"
+      },
+      "print_timeout": {
+        "en": "No answer from the printer"
       }
     }
   },
@@ -44,7 +50,7 @@
     "http": true,
     "background": true,
     "ui_exclusive": false,
-    "nvs_namespace": "plg_printcnt"
+    "nvs_namespace": "plg_print_count"
   },
   "prerequisites": {}
 }

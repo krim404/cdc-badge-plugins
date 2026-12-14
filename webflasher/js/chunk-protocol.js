@@ -16,6 +16,9 @@ const CHUNK_SIZE = 4096;   // raw bytes per write; chosen for fast progress refr
 const READY_TIMEOUT_MS = 5000;
 const OK_TIMEOUT_MS    = 30000;
 const AUTH_TIMEOUT_MS  = 5000;
+// The firmware's plugin id rule (PluginId.h). The id goes into a command line,
+// so anything else is refused before a byte is sent.
+const PLUGIN_ID_RE = /^[a-z][a-z0-9_]{1,31}$/;
 
 function crc32(bytes) {
   let crc = 0xffffffff;
@@ -67,6 +70,7 @@ async function waitFor(link, prefixes, timeoutMs) {
  */
 export async function authenticate(link, pin) {
   if (!pin) return;
+  link.clearInput();
   await link.writeLine(`AUTH ${pin}`);
   const resp = await waitFor(link, ["OK", "ERROR"], AUTH_TIMEOUT_MS);
   if (!resp) throw new Error("AUTH timed out");
@@ -81,6 +85,8 @@ async function uploadFile(link, command, data, onProgress = () => {}) {
   const total = data.length;
   const crc = crc32(data);
 
+  // Only this command's reply counts, not lines left over from earlier output.
+  link.clearInput();
   await link.writeLine(`PLUGIN ${command} ${total} ${hex8(crc)}`);
 
   const ready = await waitFor(link, ["READY", "ERR"], READY_TIMEOUT_MS);
@@ -111,6 +117,9 @@ async function uploadFile(link, command, data, onProgress = () => {}) {
  * clean slate.
  */
 export async function uploadPlugin(link, pluginId, wasmBytes, metaBytes, onProgress, langBytes = null) {
+  if (typeof pluginId !== "string" || !PLUGIN_ID_RE.test(pluginId)) {
+    throw new Error(`invalid plugin id: ${JSON.stringify(pluginId)}`);
+  }
   try {
     await uploadFile(link, `UPLOAD_META ${pluginId}`, metaBytes, f => onProgress("meta", f));
     await uploadFile(link, `UPLOAD ${pluginId}`,     wasmBytes, f => onProgress("wasm", f));

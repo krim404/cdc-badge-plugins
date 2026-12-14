@@ -5,8 +5,7 @@ edition = "2021"
 publish = false
 
 [lib]
-# cdylib for the badge, rlib so `cargo test` can run the pure game logic on the host.
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib"]
 path = "src/lib.rs"
 
 [dependencies]

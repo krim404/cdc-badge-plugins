@@ -6,10 +6,14 @@
 //! before `plugin_on_enter`. Use these only when a plugin needs to drop
 //! and re-acquire WiFi mid-session.
 
-use crate::{check, Error, Result};
+use crate::{check, ffi, Result};
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::ffi::c_int;
+
+/// SSID buffer: 32 characters and the NUL.
+const SSID_BYTES: usize = 33;
+/// Dotted-decimal IPv4 buffer: 15 characters and the NUL.
+const IPV4_BYTES: usize = 16;
 
 /// \brief One access point from a completed scan.
 #[derive(Debug, Clone)]
@@ -21,104 +25,91 @@ pub struct ScanResult {
     pub auth_mode: u8,
 }
 
-#[repr(C)]
-struct WifiScanRaw {
-    ssid: [u8; 33],
-    bssid: [u8; 6],
-    rssi: i8,
-    channel: u8,
-    auth_mode: u8,
-}
-
-/// \brief Request the host to bring WiFi up.
-/// \param timeout_ms How long to wait for the connection in milliseconds.
-/// \return `Ok(())` on success, `Err` on timeout or failure.
+/// \brief Take a hold on the shared WiFi radio and wait for the join.
+/// \param timeout_ms Longest wait for the join in milliseconds; 0 selects the
+///                   badge's configured connect timeout.
+/// \return `Ok(())` once connected; `Err(Error::Timeout)` when the join did
+///         not finish in time, in which case no hold is taken.
 pub fn request(timeout_ms: u32) -> Result<()> {
-    check(unsafe { host_wifi_request(timeout_ms) })
+    check(unsafe { ffi::host_wifi_request(timeout_ms) })
 }
 
-/// \brief Release the WiFi reservation taken with [`request`].
-pub fn release() {
-    unsafe {
-        host_wifi_release();
+/// \brief Release one hold taken with [`request`]. Unloading the plugin
+///        releases the holds it still has.
+/// \return `Err(Error::NotFound)` when the plugin holds none.
+pub fn release() -> Result<()> {
+    check(unsafe { ffi::host_wifi_release() })
+}
+
+/// \brief A WiFi hold that is released when the guard is dropped.
+#[must_use = "dropping the guard releases the hold"]
+pub struct Hold(());
+
+impl Hold {
+    /// \brief [`request`] WiFi and keep the hold until the guard is dropped.
+    pub fn request(timeout_ms: u32) -> Result<Self> {
+        request(timeout_ms)?;
+        Ok(Self(()))
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        crate::log::if_err("wifi", release());
     }
 }
 
 /// \brief Whether the badge currently has an active WiFi connection.
 /// \return `true` if associated with an access point.
 pub fn is_connected() -> bool {
-    unsafe { host_wifi_is_connected() != 0 }
-}
-
-fn read_cstr(max: usize, f: impl FnOnce(*mut u8, usize) -> c_int) -> Option<String> {
-    let mut buf = Vec::<u8>::with_capacity(max);
-    let rc = unsafe {
-        buf.set_len(max);
-        f(buf.as_mut_ptr(), max)
-    };
-    if rc != 0 {
-        return None;
-    }
-    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    buf.truncate(end);
-    String::from_utf8(buf).ok()
+    unsafe { ffi::host_wifi_is_connected() }
 }
 
 /// \brief Read the SSID of the currently joined network.
-/// \return The SSID, or `None` when not connected.
-pub fn ssid() -> Option<String> {
-    read_cstr(33, |p, n| unsafe { host_wifi_ssid(p as *mut _, n) })
+/// \return The SSID (empty when not connected), or `Err` on failure.
+pub fn ssid() -> Result<String> {
+    crate::host_read_str(SSID_BYTES, |p, n| unsafe { ffi::host_wifi_ssid(p, n) })
 }
 
 /// \brief Read the current IPv4 address as dotted decimal.
-/// \return The address string, or `None` when not connected.
-pub fn ip() -> Option<String> {
-    read_cstr(16, |p, n| unsafe { host_wifi_ip(p as *mut _, n) })
+/// \return The address string, or `Err` without an address.
+pub fn ip() -> Result<String> {
+    crate::host_read_str(IPV4_BYTES, |p, n| unsafe { ffi::host_wifi_ip(p, n) })
 }
 
 /// \brief Current access-point signal strength.
 /// \return RSSI in dBm.
 pub fn rssi() -> i8 {
-    unsafe { host_wifi_rssi() }
+    unsafe { ffi::host_wifi_rssi() }
 }
 
 /// \brief Read the station MAC address.
-/// \return The 6-byte MAC, or `None` on failure.
-pub fn mac() -> Option<[u8; 6]> {
+/// \return The 6-byte MAC, or `Err` on failure.
+pub fn mac() -> Result<[u8; 6]> {
     let mut out = [0u8; 6];
-    let rc = unsafe { host_wifi_mac(out.as_mut_ptr()) };
-    if rc == 0 {
-        Some(out)
-    } else {
-        None
-    }
+    check(unsafe { ffi::host_wifi_mac(out.as_mut_ptr()) })?;
+    Ok(out)
 }
 
 /// \brief Start an asynchronous WiFi scan.
 /// \return `Ok(())` on success, `Err` on failure.
 pub fn start_scan() -> Result<()> {
-    check(unsafe { host_wifi_start_scan() })
+    check(unsafe { ffi::host_wifi_start_scan() })
 }
 
 /// \brief Whether the scan started by [`start_scan`] has finished.
 pub fn scan_done() -> bool {
-    unsafe { host_wifi_scan_done() != 0 }
+    unsafe { ffi::host_wifi_scan_done() }
 }
 
 /// \brief Read the results of the last completed scan.
 /// \param max Maximum number of access points to return.
 /// \return The discovered access points, or `Err` on failure.
 pub fn scan_results(max: usize) -> Result<Vec<ScanResult>> {
-    let mut raw = Vec::<WifiScanRaw>::with_capacity(max);
+    let mut raw: Vec<ffi::WifiScanRaw> = crate::zeroed_vec(max);
     let mut count = max;
-    let rc = unsafe {
-        raw.set_len(max);
-        host_wifi_scan_results(raw.as_mut_ptr(), &mut count)
-    };
-    if rc != 0 {
-        return Err(Error::from_code(rc));
-    }
-    raw.truncate(count);
+    check(unsafe { ffi::host_wifi_scan_results(raw.as_mut_ptr(), &mut count) })?;
+    raw.truncate(count.min(max));
     let out = raw
         .iter()
         .map(|r| {
@@ -133,18 +124,4 @@ pub fn scan_results(max: usize) -> Result<Vec<ScanResult>> {
         })
         .collect();
     Ok(out)
-}
-
-#[link(wasm_import_module = "cdc")]
-extern "C" {
-    fn host_wifi_request(timeout_ms: u32) -> c_int;
-    fn host_wifi_release() -> c_int;
-    fn host_wifi_is_connected() -> c_int;
-    fn host_wifi_ssid(out: *mut core::ffi::c_char, out_size: usize) -> c_int;
-    fn host_wifi_ip(out: *mut core::ffi::c_char, out_size: usize) -> c_int;
-    fn host_wifi_rssi() -> i8;
-    fn host_wifi_mac(out: *mut u8) -> c_int;
-    fn host_wifi_start_scan() -> c_int;
-    fn host_wifi_scan_done() -> c_int;
-    fn host_wifi_scan_results(out: *mut WifiScanRaw, count: *mut usize) -> c_int;
 }

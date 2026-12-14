@@ -15,13 +15,11 @@
 //! foreground switch unloads a caller without `background: true` - its
 //! status action is then dropped. When no provider is installed the firmware
 //! shows a "no plugin for this feature" modal and the call returns
-//! [`Error::NotFound`].
+//! [`Error::NotFound`](crate::Error::NotFound).
 
-use crate::{check, Error, Result};
-use alloc::ffi::CString;
+use crate::{check, cstring, ffi, optional, Result};
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::ffi::{c_char, c_int};
 
 /// Maximum job payload bytes (`HOST_EXT_FEATURE_PAYLOAD_MAX`, generated from
 /// the header by build.rs so it cannot drift).
@@ -40,12 +38,15 @@ pub struct Job {
     pub data: Vec<u8>,
 }
 
-/// \brief True when an installed (and enabled) plugin provides `feature`.
-pub fn feature_available(feature: &str) -> bool {
-    let Ok(c) = CString::new(feature) else {
-        return false;
-    };
-    unsafe { host_ext_feature_available(c.as_ptr()) == 0 }
+/// \brief Whether an installed (and enabled) plugin provides `feature`.
+/// \return `Err(Error::InvalidArg)` for a malformed name, `Err` on other
+///         failures.
+pub fn feature_available(feature: &str) -> Result<bool> {
+    let c = cstring(feature)?;
+    optional(check(unsafe {
+        ffi::host_ext_feature_available(c.as_ptr())
+    }))
+    .map(|r| r.is_some())
 }
 
 /// \brief Invoke `feature` with a payload; the provider runs in the foreground.
@@ -55,9 +56,9 @@ pub fn feature_available(feature: &str) -> bool {
 /// caller is still loaded (declare `background: true` to survive the
 /// foreground switch). Pass `status_action_id = 0` for fire-and-forget.
 pub fn use_ext_feature(feature: &str, payload: &[u8], status_action_id: u32) -> Result<()> {
-    let c = CString::new(feature).map_err(|_| Error::InvalidArg)?;
+    let c = cstring(feature)?;
     check(unsafe {
-        host_ext_feature_use(
+        ffi::host_ext_feature_use(
             c.as_ptr(),
             crate::slice_ptr(payload),
             payload.len(),
@@ -73,64 +74,36 @@ pub fn use_ext_feature(feature: &str, payload: &[u8], status_action_id: u32) -> 
 /// [`consume_job`]. The handler firing right after `plugin_on_enter` is what
 /// distinguishes "opened for a job" from "opened by the user".
 pub fn register_provider(feature: &str, action_id: u32) -> Result<()> {
-    let c = CString::new(feature).map_err(|_| Error::InvalidArg)?;
-    check(unsafe { host_ext_feature_register_handler(c.as_ptr(), action_id) })
+    let c = cstring(feature)?;
+    check(unsafe { ffi::host_ext_feature_register_handler(c.as_ptr(), action_id) })
 }
 
 /// \brief Pull the job that fired the current handler action.
 ///
 /// Valid only during that action dispatch.
 /// \param max_len Maximum payload bytes to read.
-pub fn consume_job(max_len: usize) -> Option<Job> {
-    let mut buf = Vec::<u8>::with_capacity(max_len);
+/// \return The job, `Ok(None)` outside such a dispatch or after
+///         [`report_result`], `Err` on failure.
+pub fn consume_job(max_len: usize) -> Result<Option<Job>> {
     let mut name = [0u8; NAME_MAX];
-    let n = unsafe {
-        buf.set_len(max_len);
-        host_ext_feature_consume(
-            buf.as_mut_ptr(),
-            max_len,
-            name.as_mut_ptr() as *mut c_char,
-            NAME_MAX,
-        )
-    };
-    if n < 0 {
-        return None;
-    }
-    buf.truncate(n as usize);
+    let data = optional(crate::host_read(max_len, |buf, cap| unsafe {
+        ffi::host_ext_feature_consume(buf, cap, name.as_mut_ptr().cast(), NAME_MAX)
+    }))?;
     let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-    if end == 0 {
-        return None; // no job delivered in this dispatch
-    }
-    Some(Job {
+    Ok(data.filter(|_| end > 0).map(|data| Job {
         feature: String::from_utf8_lossy(&name[..end]).into_owned(),
-        data: buf,
-    })
+        data,
+    }))
 }
 
 /// \brief Report the outcome of the job this provider is handling.
 ///
 /// Fires the caller's status action (if the caller is still loaded) and
-/// frees the job slot. Call exactly once per received job.
+/// frees the job slot. Call exactly once per received job. The status action
+/// runs before this call returns; when the plugin gave the job to itself it
+/// runs inside this plugin, so hold no [`crate::PluginCell`] borrow across
+/// the call.
 /// \param status [`STATUS_DONE`] or a provider-defined error code >= 1.
 pub fn report_result(status: i32) -> Result<()> {
-    check(unsafe { host_ext_feature_result(status) })
-}
-
-#[link(wasm_import_module = "cdc")]
-extern "C" {
-    fn host_ext_feature_available(feature: *const c_char) -> c_int;
-    fn host_ext_feature_use(
-        feature: *const c_char,
-        data: *const u8,
-        len: usize,
-        status_action_id: u32,
-    ) -> c_int;
-    fn host_ext_feature_register_handler(feature: *const c_char, action_id: u32) -> c_int;
-    fn host_ext_feature_consume(
-        buf: *mut u8,
-        buf_size: usize,
-        feature_out: *mut c_char,
-        feature_size: usize,
-    ) -> c_int;
-    fn host_ext_feature_result(status_code: i32) -> c_int;
+    check(unsafe { ffi::host_ext_feature_result(status) })
 }

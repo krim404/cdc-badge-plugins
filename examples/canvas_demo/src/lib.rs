@@ -1,7 +1,7 @@
 //! \file
 //! \brief Canvas graphics demo: steps through every canvas drawing capability.
 //!
-//! Ten pages, advanced with Y and left with N:
+//! Eleven pages, advanced with Y and left with N:
 //!   1. Shapes  - one of each drawing primitive, labelled.
 //!   2. Picture - the primitives composed into a little scene.
 //!   3. Bitmaps - hand-drawn 1-bpp bitmaps via `canvas::draw_bitmap`.
@@ -27,6 +27,9 @@
 //!      (`canvas::marquee`), one sprite in all four 90-degree orientations,
 //!      integer scaling, the SDK spinner preset, white-ink cut-outs and an
 //!      endless white wipe bar erasing across the page.
+//!  11. Frames  - a firmware-paced frame sequence (`canvas::frames_*`): a
+//!      pulsing disc played from a frame set again each time the
+//!      `event::FRAMES_DONE` event reports that it played out.
 //!
 //! The plugin keeps a single canvas view and redraws its body on each page
 //! change, so navigating between pages reuses one view instead of stacking.
@@ -38,10 +41,8 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::Cell;
-use core::ops::Deref;
 
-use cdc_badge_plugin::{anim, canvas, log, plugin_main, sprite, ui};
+use cdc_badge_plugin::{anim, canvas, event, log, plugin_main, sprite, ui, PluginCell, Result};
 
 plugin_main!();
 
@@ -51,12 +52,24 @@ const TAG: &str = "gfxdemo";
 const ACT_KEY: u32 = 9100;
 // Completion actions from host-driven animations.
 const ACT_WALK_LEG: u32 = 9101;
+// EVENT_FRAMES_DONE subscription (user_data = 1 skipped, 0 played out).
+const ACT_FRAMES_DONE: u32 = 9102;
 const K_Y: u32 = b'Y' as u32;
 const K_N: u32 = b'N' as u32;
 
-const PAGE_COUNT: u32 = 10;
+const PAGE_COUNT: u32 = 11;
+
+// Header row: the firmware frames every plugin view with a 1 px border, so
+// header text starts one pixel inside it.
+const HEADER_X: i16 = 2;
+const HEADER_Y: i16 = 1;
+const HEADER_RULE_Y: i16 = 10;
+// First page; it has no tick work.
+const PAGE_FIRST: u32 = 0;
 const PAGE_ANIM: u32 = 5;
+const PAGE_SPRITES: u32 = 7;
 const PAGE_LAYERS: u32 = 8;
+const PAGE_FRAMES: u32 = 10;
 
 // Elements on the animation page (ids are plugin-chosen, unrelated to widgets).
 const ELEM_BALL: u32 = 1;
@@ -84,23 +97,16 @@ const ELEM_WIPE: u32 = 40;
 const ANIM_STEP_MS: u64 = 400;
 const BALL_R: i16 = 6;
 
-// Single-threaded WASM plugin: a Sync wrapper around Cell is enough for the
-// one-page-index of state. Mirrors the PluginCell pattern from sci_calc.
-struct PluginCell<T>(Cell<T>);
-unsafe impl<T> Sync for PluginCell<T> {}
-impl<T: Copy> PluginCell<T> {
-    const fn new(v: T) -> Self {
-        Self(Cell::new(v))
-    }
-}
-impl<T> Deref for PluginCell<T> {
-    type Target = Cell<T>;
-    fn deref(&self) -> &Cell<T> {
-        &self.0
-    }
-}
+// Frames page: square frames of a centred disc; frame 0 is the resting picture.
+const PULSE_SIZE: u16 = 40;
+const PULSE_RADII: [u16; 4] = [6, 10, 14, 19];
 
+// Plugin state between calls lives in `PluginCell` statics from the SDK:
+// `get` reads a copy, `set` replaces the value.
 static PAGE: PluginCell<u32> = PluginCell::new(0);
+
+// FRAMES_DONE subscription id, released on exit (0 = none).
+static FRAMES_SUB: PluginCell<u32> = PluginCell::new(0);
 
 // Sprite-page state: the walker sprite's handle and current direction.
 static WALKER: PluginCell<u32> = PluginCell::new(0);
@@ -265,80 +271,85 @@ fn dither_ramp(w: usize, h: usize) -> Vec<u8> {
 
 // --- pages ------------------------------------------------------------------
 
-fn page_shapes(w: i16) {
-    canvas::draw_text(0, 0, "Shapes  1/10");
-    canvas::hline(0, 10, w);
+/// Draw a page title and the rule below it.
+fn header(title: &str, w: i16) -> Result<()> {
+    canvas::draw_text(HEADER_X, HEADER_Y, title)?;
+    canvas::hline(0, HEADER_RULE_Y, w)
+}
+
+fn page_shapes(w: i16) -> Result<()> {
+    header("Shapes  1/11", w)?;
 
     // Row 1: pixel cluster, diagonal line, H/V lines, rect outline, rect fill.
     for (px, py) in [(20, 28), (18, 28), (22, 28), (20, 26), (20, 30)] {
-        canvas::draw_pixel(px, py);
+        canvas::draw_pixel(px, py)?;
     }
-    canvas::draw_text(6, 44, "pixel");
+    canvas::draw_text(6, 44, "pixel")?;
 
-    canvas::draw_line(64, 40, 92, 18);
-    canvas::draw_text(66, 44, "line");
+    canvas::draw_line(64, 40, 92, 18)?;
+    canvas::draw_text(66, 44, "line")?;
 
-    canvas::hline(124, 30, 30);
-    canvas::vline(140, 18, 24);
-    canvas::draw_text(126, 44, "h/v");
+    canvas::hline(124, 30, 30)?;
+    canvas::vline(140, 18, 24)?;
+    canvas::draw_text(126, 44, "h/v")?;
 
-    canvas::draw_rect(180, 18, 32, 22, false);
-    canvas::draw_text(182, 44, "rect");
+    canvas::draw_rect(180, 18, 32, 22, false)?;
+    canvas::draw_text(182, 44, "rect")?;
 
-    canvas::draw_rect(238, 18, 32, 22, true);
-    canvas::draw_text(240, 44, "fill");
+    canvas::draw_rect(238, 18, 32, 22, true)?;
+    canvas::draw_text(240, 44, "fill")?;
 
     // Row 2: circle outline, disc, triangle outline, triangle fill, round rect.
-    canvas::draw_circle(24, 72, 12, false);
-    canvas::draw_text(6, 88, "circle");
+    canvas::draw_circle(24, 72, 12, false)?;
+    canvas::draw_text(6, 88, "circle")?;
 
-    canvas::draw_circle(80, 72, 12, true);
-    canvas::draw_text(66, 88, "disc");
+    canvas::draw_circle(80, 72, 12, true)?;
+    canvas::draw_text(66, 88, "disc")?;
 
-    canvas::draw_triangle(124, 84, 140, 60, 156, 84, false);
-    canvas::draw_text(128, 88, "tri");
+    canvas::draw_triangle(124, 84, 140, 60, 156, 84, false)?;
+    canvas::draw_text(128, 88, "tri")?;
 
-    canvas::draw_triangle(180, 84, 196, 60, 212, 84, true);
-    canvas::draw_text(182, 88, "ftri");
+    canvas::draw_triangle(180, 84, 196, 60, 212, 84, true)?;
+    canvas::draw_text(182, 88, "ftri")?;
 
-    canvas::draw_round_rect(238, 60, 40, 24, 7, false);
-    canvas::draw_text(240, 88, "round");
+    canvas::draw_round_rect(238, 60, 40, 24, 7, false)?;
+    canvas::draw_text(240, 88, "round")?;
+    Ok(())
 }
 
-fn page_picture(w: i16) {
-    canvas::draw_text(0, 0, "Picture  2/10");
-    canvas::hline(0, 10, w);
+fn page_picture(w: i16) -> Result<()> {
+    header("Picture  2/11", w)?;
 
     // Ground line.
-    canvas::hline(0, 100, w);
+    canvas::hline(0, 100, w)?;
 
     // Sun: filled disc with eight rays.
-    canvas::draw_circle(44, 30, 13, true);
-    canvas::draw_line(44, 12, 44, 4);
-    canvas::draw_line(44, 48, 44, 56);
-    canvas::draw_line(62, 30, 70, 30);
-    canvas::draw_line(26, 30, 18, 30);
-    canvas::draw_line(57, 17, 63, 11);
-    canvas::draw_line(31, 17, 25, 11);
-    canvas::draw_line(57, 43, 63, 49);
-    canvas::draw_line(31, 43, 25, 49);
+    canvas::draw_circle(44, 30, 13, true)?;
+    canvas::draw_line(44, 12, 44, 4)?;
+    canvas::draw_line(44, 48, 44, 56)?;
+    canvas::draw_line(62, 30, 70, 30)?;
+    canvas::draw_line(26, 30, 18, 30)?;
+    canvas::draw_line(57, 17, 63, 11)?;
+    canvas::draw_line(31, 17, 25, 11)?;
+    canvas::draw_line(57, 43, 63, 49)?;
+    canvas::draw_line(31, 43, 25, 49)?;
 
     // House: body, roof, door, window with cross bars.
-    canvas::draw_rect(120, 56, 76, 44, false);
-    canvas::draw_triangle(114, 56, 158, 22, 202, 56, false);
-    canvas::draw_rect(142, 76, 18, 24, true);
-    canvas::draw_rect(170, 64, 16, 14, false);
-    canvas::hline(170, 71, 16);
-    canvas::vline(178, 64, 14);
+    canvas::draw_rect(120, 56, 76, 44, false)?;
+    canvas::draw_triangle(114, 56, 158, 22, 202, 56, false)?;
+    canvas::draw_rect(142, 76, 18, 24, true)?;
+    canvas::draw_rect(170, 64, 16, 14, false)?;
+    canvas::hline(170, 71, 16)?;
+    canvas::vline(178, 64, 14)?;
 
     // Tree: trunk and round foliage.
-    canvas::draw_rect(244, 80, 8, 20, true);
-    canvas::draw_circle(248, 66, 16, false);
+    canvas::draw_rect(244, 80, 8, 20, true)?;
+    canvas::draw_circle(248, 66, 16, false)?;
+    Ok(())
 }
 
-fn page_bitmaps(w: i16) {
-    canvas::draw_text(0, 0, "Bitmaps  3/10");
-    canvas::hline(0, 10, w);
+fn page_bitmaps(w: i16) -> Result<()> {
+    header("Bitmaps  3/11", w)?;
 
     let items: [(&[u16], i16, &str); 4] = [
         (&HEART, 24, "heart"),
@@ -347,24 +358,24 @@ fn page_bitmaps(w: i16) {
         (&CHECK, 192, "check"),
     ];
     for (rows, x, label) in items {
-        canvas::draw_bitmap(x, 16, 16, 16, &pack(rows));
-        canvas::draw_text(x, 36, label);
+        canvas::draw_bitmap(x, 16, 16, 16, &pack(rows))?;
+        canvas::draw_text(x, 36, label)?;
     }
 
     // Simulated grayscale through dithering: a checker-masked diamond and an
     // ordered-dither ramp from white to black.
-    canvas::draw_bitmap(24, 52, 16, 16, &gray_fill(&DIAMOND));
-    canvas::draw_text(16, 72, "gray");
+    canvas::draw_bitmap(24, 52, 16, 16, &gray_fill(&DIAMOND))?;
+    canvas::draw_text(16, 72, "gray")?;
 
-    canvas::draw_bitmap(70, 52, 200, 16, &dither_ramp(200, 16));
-    canvas::draw_text(70, 72, "dither ramp: white -> black");
+    canvas::draw_bitmap(70, 52, 200, 16, &dither_ramp(200, 16))?;
+    canvas::draw_text(70, 72, "dither ramp: white -> black")?;
 
-    canvas::draw_text(0, 92, "1-bpp via canvas::draw_bitmap");
+    canvas::draw_text(0, 92, "1-bpp via canvas::draw_bitmap")?;
+    Ok(())
 }
 
-fn page_symbols(_w: i16) {
-    canvas::draw_text(0, 0, "CP437 symbols  4/10");
-    canvas::hline(0, 10, _w);
+fn page_symbols(_w: i16) -> Result<()> {
+    header("CP437 symbols  4/11", _w)?;
 
     // Icon pictographs 0x01-0x1F sent as raw bytes (skip 0x0A/0x0D: the text
     // renderer consumes those as newline / carriage-return).
@@ -375,56 +386,57 @@ fn page_symbols(_w: i16) {
         }
         icons.push(b as char);
     }
-    canvas::draw_text(0, 16, &icons);
+    canvas::draw_text(0, 16, &icons)?;
 
     // CP437 high half reached via the glyphs' normal Unicode characters; the
     // host's UTF-8 -> CP437 converter maps them to the right bytes.
-    canvas::draw_text(0, 32, "box \u{250C}\u{252C}\u{2510}\u{251C}\u{253C}\u{2524}\u{2514}\u{2534}\u{2518}\u{2500}\u{2502}");
+    canvas::draw_text(0, 32, "box \u{250C}\u{252C}\u{2510}\u{251C}\u{253C}\u{2524}\u{2514}\u{2534}\u{2518}\u{2500}\u{2502}")?;
     canvas::draw_text(
         0,
         48,
         "blk \u{2591}\u{2592}\u{2593}\u{2588}\u{2584}\u{258C}\u{2590}\u{2580}\u{25A0}",
-    );
-    canvas::draw_text(0, 64, "mth \u{00B0}\u{00B1}\u{00F7}\u{2248}\u{221A}\u{207F}\u{00B2}\u{00B7}\u{221E}\u{2261}\u{2264}\u{2265}");
+    )?;
+    canvas::draw_text(0, 64, "mth \u{00B0}\u{00B1}\u{00F7}\u{2248}\u{221A}\u{207F}\u{00B2}\u{00B7}\u{221E}\u{2261}\u{2264}\u{2265}")?;
     canvas::draw_text(
         0,
         80,
         "grk \u{03B1}\u{00DF}\u{03C0}\u{03A3}\u{00B5}\u{03A9}\u{0398}\u{03B4}\u{03C6}\u{03B5}",
-    );
+    )?;
+    Ok(())
 }
 
-fn page_shades(w: i16) {
-    canvas::draw_text(0, 0, "Shades  5/10");
-    canvas::hline(0, 10, w);
+fn page_shades(w: i16) -> Result<()> {
+    header("Shades  5/11", w)?;
 
     // Grey ramp built from filled rects, each at a different shade level.
     let shades = [255u8, 223, 191, 159, 127, 95, 63, 31];
     let bw = w / 8;
     for (i, &s) in shades.iter().enumerate() {
-        canvas::set_shade(s);
-        canvas::draw_rect((i as i16) * bw, 16, bw - 1, 18, true);
+        canvas::set_shade(s)?;
+        canvas::draw_rect((i as i16) * bw, 16, bw - 1, 18, true)?;
     }
-    canvas::set_shade(canvas::SHADE_SOLID);
-    canvas::draw_text(0, 38, "rects 255->31 via set_shade");
+    canvas::set_shade(canvas::SHADE_SOLID)?;
+    canvas::draw_text(0, 38, "rects 255->31 via set_shade")?;
 
     // Filled circles at descending shades.
     let cs = [255u8, 191, 127, 63, 24];
     for (i, &s) in cs.iter().enumerate() {
-        canvas::set_shade(s);
-        canvas::draw_circle(20 + (i as i16) * 56, 64, 11, true);
+        canvas::set_shade(s)?;
+        canvas::draw_circle(20 + (i as i16) * 56, 64, 11, true)?;
     }
-    canvas::set_shade(canvas::SHADE_SOLID);
-    canvas::draw_text(0, 80, "circles");
+    canvas::set_shade(canvas::SHADE_SOLID)?;
+    canvas::draw_text(0, 80, "circles")?;
 
     // Filled triangles at descending shades.
     let ts = [255u8, 150, 70, 24];
     for (i, &s) in ts.iter().enumerate() {
         let x = 150 + (i as i16) * 34;
-        canvas::set_shade(s);
-        canvas::draw_triangle(x, 100, x + 14, 84, x + 28, 100, true);
+        canvas::set_shade(s)?;
+        canvas::draw_triangle(x, 100, x + 14, 84, x + 28, 100, true)?;
     }
-    canvas::set_shade(canvas::SHADE_SOLID);
-    canvas::draw_text(150, 80, "triangles");
+    canvas::set_shade(canvas::SHADE_SOLID)?;
+    canvas::draw_text(150, 80, "triangles")?;
+    Ok(())
 }
 
 /// Inner playfield of the animation page: the ball bounces inside this frame.
@@ -436,40 +448,40 @@ fn anim_field(w: i16, h: i16) -> (i16, i16, i16, i16) {
 /// Record the animation page: static parts untagged, moving parts as elements.
 /// The tick handler afterwards only adjusts element offsets and commits -
 /// nothing on this page is ever re-drawn wholesale.
-fn page_anim(w: i16, h: i16) {
-    canvas::draw_text(0, 0, "Anim  6/10");
-    canvas::hline(0, 10, w);
+fn page_anim(w: i16, h: i16) -> Result<()> {
+    header("Anim  6/11", w)?;
 
     let (fx0, fy0, fx1, fy1) = anim_field(w, h);
-    canvas::draw_rect(fx0, fy0, fx1 - fx0 + 1, fy1 - fy0 + 1, false);
+    canvas::draw_rect(fx0, fy0, fx1 - fx0 + 1, fy1 - fy0 + 1, false)?;
 
     // Bouncing ball, moved by delta (`elem_move`). Recorded at the field's
     // top-left corner; the offset is the position inside the field.
-    canvas::elem_begin(ELEM_BALL).ok();
-    canvas::draw_circle(fx0 + 1 + BALL_R, fy0 + 1 + BALL_R, BALL_R, true);
-    canvas::elem_end();
+    canvas::elem_begin(ELEM_BALL)?;
+    canvas::draw_circle(fx0 + 1 + BALL_R, fy0 + 1 + BALL_R, BALL_R, true)?;
+    canvas::elem_end()?;
 
     // Sprite lane below the field: a heart plus its label move as one group,
     // repositioned absolutely (`elem_set_offset`) and wrapping at the edge.
-    canvas::elem_begin(ELEM_SPRITE).ok();
-    canvas::draw_bitmap(0, h - 20, 16, 16, &pack(&HEART));
-    canvas::draw_text(18, h - 16, "<3");
-    canvas::elem_end();
+    canvas::elem_begin(ELEM_SPRITE)?;
+    canvas::draw_bitmap(0, h - 20, 16, 16, &pack(&HEART))?;
+    canvas::draw_text(18, h - 16, "<3")?;
+    canvas::elem_end()?;
 
     // Blinking label, toggled with `elem_show` - stays recorded while hidden.
-    canvas::elem_begin(ELEM_BLINK).ok();
-    canvas::draw_text_aligned(w - 60, 0, 60, "LIVE", canvas::ALIGN_RIGHT);
-    canvas::elem_end();
+    canvas::elem_begin(ELEM_BLINK)?;
+    canvas::draw_text_aligned(w - 60, HEADER_Y, 60, "LIVE", canvas::ALIGN_RIGHT)?;
+    canvas::elem_end()?;
 
     // Step counter, removed and re-recorded each step (`elem_remove`).
-    canvas::elem_begin(ELEM_COUNTER).ok();
-    canvas::draw_text(100, 0, "step 0");
-    canvas::elem_end();
+    canvas::elem_begin(ELEM_COUNTER)?;
+    canvas::draw_text(100, HEADER_Y, "step 0")?;
+    canvas::elem_end()?;
+    Ok(())
 }
 
 /// Advance the animation by one step: pure element updates plus one commit.
-fn anim_tick() {
-    let (w, h) = canvas::body_size();
+fn anim_tick() -> Result<()> {
+    let (w, h) = canvas::body_size()?;
     let (w, h) = (w as i16, h as i16);
     let (fx0, fy0, fx1, fy1) = anim_field(w, h);
 
@@ -478,6 +490,10 @@ fn anim_tick() {
     let (old_ox, old_oy) = (BALL_OX.get(), BALL_OY.get());
     let max_ox = (fx1 - fx0 - 1) - 2 * BALL_R;
     let max_oy = (fy1 - fy0 - 1) - 2 * BALL_R;
+    if max_ox < 0 || max_oy < 0 {
+        // The body is too small for the ball field.
+        return Ok(());
+    }
     let mut ox = old_ox + BALL_VX.get();
     let mut oy = old_oy + BALL_VY.get();
     if ox <= 0 || ox >= max_ox {
@@ -490,32 +506,32 @@ fn anim_tick() {
     }
     BALL_OX.set(ox);
     BALL_OY.set(oy);
-    canvas::elem_move(ELEM_BALL, ox - old_ox, oy - old_oy).ok();
+    canvas::elem_move(ELEM_BALL, ox - old_ox, oy - old_oy)?;
 
     // Sprite: advance absolutely and wrap at the right edge.
     let lane_max = (w - 34).max(1);
     let sx = (SPRITE_OX.get() + 16) % lane_max;
     SPRITE_OX.set(sx);
-    canvas::elem_set_offset(ELEM_SPRITE, sx, 0).ok();
+    canvas::elem_set_offset(ELEM_SPRITE, sx, 0)?;
 
     // Blink + counter.
     let step = ANIM_STEP.get() + 1;
     ANIM_STEP.set(step);
-    canvas::elem_show(ELEM_BLINK, step.is_multiple_of(2)).ok();
-    canvas::elem_remove(ELEM_COUNTER).ok();
-    canvas::elem_begin(ELEM_COUNTER).ok();
-    canvas::draw_text(100, 0, &format!("step {}", step));
-    canvas::elem_end();
+    canvas::elem_show(ELEM_BLINK, step.is_multiple_of(2))?;
+    canvas::elem_remove(ELEM_COUNTER)?;
+    canvas::elem_begin(ELEM_COUNTER)?;
+    canvas::draw_text(100, HEADER_Y, &format!("step {}", step))?;
+    canvas::elem_end()?;
 
-    canvas::commit(false);
+    canvas::commit(false)?;
+    Ok(())
 }
 
 /// Host-driven tweens: the identical run with three easing curves, and a
 /// staggered chained entrance. After recording, the plugin never touches
 /// this page again - the host animates, commits and repeats.
-fn page_tweens(w: i16, _h: i16) {
-    canvas::draw_text(0, 0, "Tweens  7/10");
-    canvas::hline(0, 10, w);
+fn page_tweens(w: i16, _h: i16) -> Result<()> {
+    header("Tweens  7/11", w)?;
 
     let run = w - 96;
     let lanes: [(u32, &str, anim::Ease, i16); 3] = [
@@ -524,11 +540,11 @@ fn page_tweens(w: i16, _h: i16) {
         (ELEM_EASE_BOUNCE, "bounce", anim::Ease::Bounce, 62),
     ];
     for (elem, label, ease, y) in lanes {
-        canvas::draw_text(0, y, label);
-        canvas::hline(56, y + 10, run + 14);
-        canvas::elem_begin(elem).ok();
-        canvas::draw_rect(56, y, 14, 10, true);
-        canvas::elem_end();
+        canvas::draw_text(0, y, label)?;
+        canvas::hline(56, y + 10, run + 14)?;
+        canvas::elem_begin(elem)?;
+        canvas::draw_rect(56, y, 14, 10, true)?;
+        canvas::elem_end()?;
         anim::Anim::element(elem)
             .from(0, 0)
             .to(run, 0)
@@ -536,8 +552,7 @@ fn page_tweens(w: i16, _h: i16) {
             .ease(ease)
             .yoyo()
             .repeat(anim::REPEAT_FOREVER)
-            .start()
-            .ok();
+            .start()?;
     }
 
     // Chained entrance: three tags slide in from the left, one after another.
@@ -550,11 +565,11 @@ fn page_tweens(w: i16, _h: i16) {
     .into_iter()
     .enumerate()
     {
-        canvas::elem_begin(elem).ok();
-        canvas::draw_rect(8 + (i as i16) * 64, 84, 56, 16, false);
-        canvas::draw_text_aligned(8 + (i as i16) * 64, 88, 56, label, canvas::ALIGN_CENTER);
-        canvas::elem_end();
-        canvas::elem_show(elem, false).ok();
+        canvas::elem_begin(elem)?;
+        canvas::draw_rect(8 + (i as i16) * 64, 84, 56, 16, false)?;
+        canvas::draw_text_aligned(8 + (i as i16) * 64, 88, 56, label, canvas::ALIGN_CENTER)?;
+        canvas::elem_end()?;
+        canvas::elem_show(elem, false)?;
         let mut a = anim::Anim::element(elem)
             .from(-(80 + (i as i16) * 64), 0)
             .to(0, 0)
@@ -564,146 +579,140 @@ fn page_tweens(w: i16, _h: i16) {
         if prev != 0 {
             a = a.after(prev);
         }
-        prev = a.start().unwrap_or(0);
+        prev = a.start()?;
     }
+    Ok(())
 }
 
 /// Kick off one leg of the walker's journey; called on page entry and from
 /// every ACT_WALK_LEG completion. Flips the sprite to face its direction.
-fn walker_leg() {
-    let (w, _h) = canvas::body_size();
+fn walker_leg() -> Result<()> {
+    let (w, _h) = canvas::body_size()?;
     let sprite = sprite::Sprite::from_handle(WALKER.get());
     let right = !WALKER_RIGHT.get();
     WALKER_RIGHT.set(right);
-    sprite
-        .set_flags(if right { 0 } else { sprite::FLAG_FLIP_H })
-        .ok();
+    sprite.set_flags(if right { 0 } else { sprite::FLAG_FLIP_H })?;
     let target = if right { (w as i16) - 22 } else { 0 };
     anim::Anim::element(ELEM_WALKER)
         .to(target, 0)
         .duration_ms(3000)
         .on_done(ACT_WALK_LEG)
-        .start()
-        .ok();
+        .start()?;
+    Ok(())
 }
 
 /// Frame sheets: a looping icon cycler that walks the screen and turns
 /// around (completion actions flip it), plus a masked ghost whose white
 /// pixels really paint over a dithered background.
-fn page_sprites(w: i16, h: i16) {
-    canvas::draw_text(0, 0, "Sprites  8/10");
-    canvas::hline(0, 10, w);
+fn page_sprites(w: i16, h: i16) -> Result<()> {
+    header("Sprites  8/11", w)?;
 
     // Walker: one sheet built from the four demo icons, cycling as frames.
     let mut sheet = pack(&HEART);
     sheet.extend_from_slice(&pack(&DIAMOND));
     sheet.extend_from_slice(&pack(&ARROW));
     sheet.extend_from_slice(&pack(&CHECK));
-    if let Ok(s) = sprite::Sprite::from_sheet(16, 16, 4, &sheet) {
-        WALKER.set(s.handle());
-        canvas::elem_begin(ELEM_WALKER).ok();
-        canvas::draw_sprite(2, 20, s.handle()).ok();
-        canvas::elem_end();
-        s.play(sprite::Mode::Loop, 250, sprite::REPEAT_FOREVER, 0)
-            .ok();
-        WALKER_RIGHT.set(false); // walker_leg() flips to "right" first
-        walker_leg();
-    }
-    canvas::draw_text(0, 40, "4-frame loop + tween + flip");
+    let s = sprite::Sprite::from_sheet(16, 16, 4, &sheet)?;
+    WALKER.set(s.handle());
+    canvas::elem_begin(ELEM_WALKER)?;
+    canvas::draw_sprite(2, 20, s.handle())?;
+    canvas::elem_end()?;
+    s.play(sprite::Mode::Loop, 250, sprite::REPEAT_FOREVER, 0)?;
+    WALKER_RIGHT.set(false); // walker_leg() flips to "right" first
+    walker_leg()?;
+    canvas::draw_text(0, 40, "4-frame loop + tween + flip")?;
 
     // Ghost: dithered backdrop, masked sprite floating over it.
-    canvas::set_shade(canvas::SHADE_MEDIUM);
-    canvas::draw_rect(w - 96, 56, 92, h - 60, true);
-    canvas::set_shade(canvas::SHADE_SOLID);
-    if let Ok(g) = sprite::Sprite::from_sheet(16, 16, 1, &pack(&GHOST_DATA)) {
-        g.set_mask(&pack(&GHOST_MASK)).ok();
-        canvas::elem_begin(ELEM_GHOST).ok();
-        canvas::draw_sprite(w - 58, 62, g.handle()).ok();
-        canvas::elem_end();
-        anim::Anim::element(ELEM_GHOST)
-            .from(0, 0)
-            .to(0, (h - 84).min(18))
-            .duration_ms(1400)
-            .ease(anim::Ease::QuadInOut)
-            .yoyo()
-            .repeat(anim::REPEAT_FOREVER)
-            .start()
-            .ok();
-    }
-    canvas::draw_text(0, 72, "mask: white eyes");
-    canvas::draw_text(0, 84, "over dither");
+    canvas::set_shade(canvas::SHADE_MEDIUM)?;
+    canvas::draw_rect(w - 96, 56, 92, h - 60, true)?;
+    canvas::set_shade(canvas::SHADE_SOLID)?;
+    let g = sprite::Sprite::from_sheet(16, 16, 1, &pack(&GHOST_DATA))?;
+    g.set_mask(&pack(&GHOST_MASK))?;
+    canvas::elem_begin(ELEM_GHOST)?;
+    canvas::draw_sprite(w - 58, 62, g.handle())?;
+    canvas::elem_end()?;
+    anim::Anim::element(ELEM_GHOST)
+        .from(0, 0)
+        .to(0, (h - 84).min(18))
+        .duration_ms(1400)
+        .ease(anim::Ease::QuadInOut)
+        .yoyo()
+        .repeat(anim::REPEAT_FOREVER)
+        .start()?;
+    canvas::draw_text(0, 72, "mask: white eyes")?;
+    canvas::draw_text(0, 84, "over dither")?;
+    Ok(())
 }
 
 /// Z-order: the runner (layer 3) crosses in front of the layer-2 obstacle
 /// and behind the layer-4 one; a tag blinks via the host and a seconds
 /// counter is re-recorded in place with `elem_clear`.
-fn page_layers(w: i16, _h: i16) {
-    canvas::draw_text(0, 0, "Layers  9/10");
-    canvas::hline(0, 10, w);
+fn page_layers(w: i16, _h: i16) -> Result<()> {
+    header("Layers  9/11", w)?;
 
-    canvas::elem_begin(100).ok();
-    canvas::set_shade(canvas::SHADE_LIGHT);
-    canvas::draw_rect(90, 30, 44, 56, true);
-    canvas::set_shade(canvas::SHADE_SOLID);
-    canvas::draw_text(94, 88, "z=2");
-    canvas::elem_end();
-    canvas::elem_set_z(100, 2).ok();
+    canvas::elem_begin(100)?;
+    canvas::set_shade(canvas::SHADE_LIGHT)?;
+    canvas::draw_rect(90, 30, 44, 56, true)?;
+    canvas::set_shade(canvas::SHADE_SOLID)?;
+    canvas::draw_text(94, 88, "z=2")?;
+    canvas::elem_end()?;
+    canvas::elem_set_z(100, 2)?;
 
     // Solid black so the runner really vanishes behind it (a dithered fill
     // would let it shimmer through the unpainted pixels).
-    canvas::elem_begin(101).ok();
-    canvas::draw_rect(190, 30, 44, 56, true);
-    canvas::set_text_inverted(true);
-    canvas::draw_text(202, 52, "z=4");
-    canvas::set_text_inverted(false);
-    canvas::elem_end();
-    canvas::elem_set_z(101, 4).ok();
+    canvas::elem_begin(101)?;
+    canvas::draw_rect(190, 30, 44, 56, true)?;
+    canvas::set_text_inverted(true)?;
+    canvas::draw_text(202, 52, "z=4")?;
+    canvas::set_text_inverted(false)?;
+    canvas::elem_end()?;
+    canvas::elem_set_z(101, 4)?;
 
     // Runner on layer 3: in front of z=2, behind z=4.
-    canvas::elem_begin(ELEM_RUNNER).ok();
-    canvas::draw_circle(12, 56, 9, true);
-    canvas::elem_end();
-    canvas::elem_set_z(ELEM_RUNNER, 3).ok();
+    canvas::elem_begin(ELEM_RUNNER)?;
+    canvas::draw_circle(12, 56, 9, true)?;
+    canvas::elem_end()?;
+    canvas::elem_set_z(ELEM_RUNNER, 3)?;
     anim::Anim::element(ELEM_RUNNER)
         .from(0, 0)
         .to(w - 26, 0)
         .duration_ms(3500)
         .yoyo()
         .repeat(anim::REPEAT_FOREVER)
-        .start()
-        .ok();
+        .start()?;
 
     // Host-driven blink, no tick code involved.
-    canvas::elem_begin(ELEM_TAG).ok();
-    canvas::draw_text_aligned(w - 70, 0, 70, "z=3 runner", canvas::ALIGN_RIGHT);
-    canvas::elem_end();
-    anim::blink(ELEM_TAG, 600, anim::REPEAT_FOREVER, 0).ok();
+    canvas::elem_begin(ELEM_TAG)?;
+    canvas::draw_text_aligned(w - 70, HEADER_Y, 70, "z=3 runner", canvas::ALIGN_RIGHT)?;
+    canvas::elem_end()?;
+    anim::blink(ELEM_TAG, 600, anim::REPEAT_FOREVER, 0)?;
 
     // Seconds counter, refreshed in place by the tick handler.
-    canvas::elem_begin(ELEM_LAYER_COUNTER).ok();
-    canvas::draw_text(100, 0, "0s");
-    canvas::elem_end();
+    canvas::elem_begin(ELEM_LAYER_COUNTER)?;
+    canvas::draw_text(100, HEADER_Y, "0s")?;
+    canvas::elem_end()?;
+    Ok(())
 }
 
 /// Re-record the layers-page counter in place: `elem_clear` keeps the
 /// element (and its z) while dropping its draw commands.
-fn layer_counter_tick() {
+fn layer_counter_tick() -> Result<()> {
     let secs = LAYER_SECS.get() + 1;
     LAYER_SECS.set(secs);
-    canvas::elem_clear(ELEM_LAYER_COUNTER).ok();
-    canvas::elem_begin(ELEM_LAYER_COUNTER).ok();
-    canvas::draw_text(100, 0, &format!("{}s", secs));
-    canvas::elem_end();
-    canvas::commit(false);
+    canvas::elem_clear(ELEM_LAYER_COUNTER)?;
+    canvas::elem_begin(ELEM_LAYER_COUNTER)?;
+    canvas::draw_text(100, HEADER_Y, &format!("{}s", secs))?;
+    canvas::elem_end()?;
+    canvas::commit(false)?;
+    Ok(())
 }
 
 /// The 0.8 animation extensions in one scene: a seamless text marquee, the
 /// same sprite in all four 90-degree orientations, integer scaling, the SDK
 /// spinner preset, a white-ink cut-out and a white wipe bar erasing its way
 /// across the page on an endless yoyo tween.
-fn page_motion(w: i16, h: i16) {
-    canvas::draw_text(0, 0, "Motion  10/10");
-    canvas::hline(0, 10, w);
+fn page_motion(w: i16, h: i16) -> Result<()> {
+    header("Motion  10/11", w)?;
 
     canvas::marquee(
         0,
@@ -712,11 +721,10 @@ fn page_motion(w: i16, h: i16) {
         "host-driven marquee +++ text scrolls without a single line of per-frame plugin code +++",
         4,
         120,
-    )
-    .ok();
+    )?;
 
     // Rotation: one arrow sheet, four sprites at 0/90/180/270 degrees.
-    canvas::draw_text(0, 40, "rot");
+    canvas::draw_text(0, 40, "rot")?;
     let rots: [u8; 4] = [
         0,
         sprite::FLAG_ROT_90,
@@ -724,70 +732,118 @@ fn page_motion(w: i16, h: i16) {
         sprite::FLAG_ROT_90 | sprite::FLAG_FLIP_H | sprite::FLAG_FLIP_V,
     ];
     for (i, &flags) in rots.iter().enumerate() {
-        if let Ok(s) = sprite::Sprite::from_sheet(16, 16, 1, &pack(&ARROW)) {
-            s.set_flags(flags).ok();
-            canvas::draw_sprite(30 + (i as i16) * 24, 34, s.handle()).ok();
-        }
+        let s = sprite::Sprite::from_sheet(16, 16, 1, &pack(&ARROW))?;
+        s.set_flags(flags)?;
+        canvas::draw_sprite(30 + (i as i16) * 24, 34, s.handle())?;
     }
 
     // Integer scaling: the same 16x16 heart at 1x and 2x.
-    canvas::draw_text(140, 40, "scale");
-    if let Ok(s) = sprite::Sprite::from_sheet(16, 16, 1, &pack(&HEART)) {
-        canvas::draw_sprite(186, 34, s.handle()).ok();
-    }
-    if let Ok(s) = sprite::Sprite::from_sheet(16, 16, 1, &pack(&HEART)) {
-        s.set_scale(2).ok();
-        canvas::draw_sprite(210, 26, s.handle()).ok();
-    }
+    canvas::draw_text(140, 40, "scale")?;
+    let s = sprite::Sprite::from_sheet(16, 16, 1, &pack(&HEART))?;
+    canvas::draw_sprite(186, 34, s.handle())?;
+    let s = sprite::Sprite::from_sheet(16, 16, 1, &pack(&HEART))?;
+    s.set_scale(2)?;
+    canvas::draw_sprite(210, 26, s.handle())?;
 
     // SDK spinner preset, doubled in size, spinning forever.
-    canvas::draw_text(0, 78, "spinner");
-    if let Ok(s) = sprite::spinner() {
-        s.set_scale(2).ok();
-        canvas::draw_sprite(60, 62, s.handle()).ok();
-        s.play(sprite::Mode::Loop, 150, sprite::REPEAT_FOREVER, 0)
-            .ok();
-    }
+    canvas::draw_text(0, 78, "spinner")?;
+    let s = sprite::spinner()?;
+    s.set_scale(2)?;
+    canvas::draw_sprite(60, 62, s.handle())?;
+    s.play(sprite::Mode::Loop, 150, sprite::REPEAT_FOREVER, 0)?;
 
     // White ink: a cut-out circle and label inside a black band.
-    canvas::draw_rect(140, 62, 100, 32, true);
-    canvas::set_ink_white(true).ok();
-    canvas::draw_circle(156, 78, 10, true);
-    canvas::set_ink_white(false).ok();
-    canvas::set_text_inverted(true);
-    canvas::draw_text(174, 74, "white ink");
-    canvas::set_text_inverted(false);
+    canvas::draw_rect(140, 62, 100, 32, true)?;
+    canvas::set_ink_white(true)?;
+    canvas::draw_circle(156, 78, 10, true)?;
+    canvas::set_ink_white(false)?;
+    canvas::set_text_inverted(true)?;
+    canvas::draw_text(174, 74, "white ink")?;
+    canvas::set_text_inverted(false)?;
 
     // Wipe bar: a white element on the top layer erases whatever it crosses.
-    canvas::elem_begin(ELEM_WIPE).ok();
-    canvas::set_ink_white(true).ok();
-    canvas::draw_rect(-14, 30, 12, h - 30, true);
-    canvas::set_ink_white(false).ok();
-    canvas::elem_end();
-    canvas::elem_set_z(ELEM_WIPE, 10).ok();
+    canvas::elem_begin(ELEM_WIPE)?;
+    canvas::set_ink_white(true)?;
+    canvas::draw_rect(-14, 30, 12, h - 30, true)?;
+    canvas::set_ink_white(false)?;
+    canvas::elem_end()?;
+    canvas::elem_set_z(ELEM_WIPE, 10)?;
     anim::Anim::element(ELEM_WIPE)
         .from(0, 0)
         .to(w + 14, 0)
         .duration_ms(5000)
         .repeat(anim::REPEAT_FOREVER)
-        .start()
-        .ok();
+        .start()?;
+    Ok(())
 }
 
-fn draw(page: u32) {
-    let (w, h) = canvas::body_size();
+/// A `PULSE_SIZE` square frame with a black disc of radius `r` in its centre.
+fn disc(r: u16) -> Vec<u8> {
+    let size = usize::from(PULSE_SIZE);
+    let stride = size.div_ceil(8);
+    let centre = (size as i32 - 1) / 2;
+    let r2 = i32::from(r) * i32::from(r);
+    let mut out = alloc::vec![0u8; canvas::frame_bytes(PULSE_SIZE, PULSE_SIZE)];
+    for y in 0..size {
+        for x in 0..size {
+            let (dx, dy) = (x as i32 - centre, y as i32 - centre);
+            if dx * dx + dy * dy <= r2 {
+                out[y * stride + x / 8] |= 0x80 >> (x % 8);
+            }
+        }
+    }
+    out
+}
+
+/// Top left corner of the pulse box, centred in the body below the title.
+fn pulse_box() -> Result<(i16, i16)> {
+    let (w, h) = canvas::body_size()?;
+    let size = PULSE_SIZE as i16;
+    Ok(((w as i16 - size) / 2, (h as i16 - size) / 2 + 6))
+}
+
+/// The firmware plays frames 1..3 as flash-free partials, then the canvas
+/// content (frame 0, drawn as a bitmap) is the final frame.
+fn page_frames(w: i16) -> Result<()> {
+    header("Frames  11/11", w)?;
+    canvas::draw_text(0, 14, "firmware-paced frame sequence")?;
+    let frames: Vec<u8> = PULSE_RADII.iter().flat_map(|&r| disc(r)).collect();
+    let (x, y) = pulse_box()?;
+    let size = PULSE_SIZE as i16;
+    let rest = &frames[..canvas::frame_bytes(PULSE_SIZE, PULSE_SIZE)];
+    canvas::draw_bitmap(x, y, size, size, rest)?;
+    canvas::frames_set(PULSE_SIZE, PULSE_SIZE, &frames)?;
+    Ok(())
+}
+
+fn pulse() -> Result<()> {
+    let (x, y) = pulse_box()?;
+    canvas::frames_play(
+        1,
+        PULSE_RADII.len() as u32 - 1,
+        false,
+        canvas::FRAMES_DEFAULT_FRAME_MS,
+        x,
+        y,
+        canvas::FinalRefresh::Partial,
+    )
+}
+
+fn draw(page: u32) -> Result<()> {
+    let (w, h) = canvas::body_size()?;
     let (w, h) = (w as i16, h as i16);
-    canvas::clear();
-    canvas::set_font(canvas::FONT_BUILTIN).ok();
-    canvas::set_text_size(1);
-    canvas::set_text_inverted(false);
-    canvas::set_shade(canvas::SHADE_SOLID);
+    canvas::frames_stop()?;
+    canvas::clear()?;
+    canvas::set_font(canvas::FONT_BUILTIN)?;
+    canvas::set_text_size(1)?;
+    canvas::set_text_inverted(false)?;
+    canvas::set_shade(canvas::SHADE_SOLID)?;
     match page {
-        0 => page_shapes(w),
-        1 => page_picture(w),
-        2 => page_bitmaps(w),
-        3 => page_symbols(w),
-        4 => page_shades(w),
+        0 => page_shapes(w)?,
+        1 => page_picture(w)?,
+        2 => page_bitmaps(w)?,
+        3 => page_symbols(w)?,
+        4 => page_shades(w)?,
         5 => {
             BALL_OX.set(0);
             BALL_OY.set(0);
@@ -795,18 +851,31 @@ fn draw(page: u32) {
             BALL_VY.set(7);
             SPRITE_OX.set(0);
             ANIM_STEP.set(0);
-            page_anim(w, h);
+            page_anim(w, h)?;
         }
-        6 => page_tweens(w, h),
-        7 => page_sprites(w, h),
+        6 => page_tweens(w, h)?,
+        7 => page_sprites(w, h)?,
         8 => {
             LAYER_SECS.set(0);
             LAST_LAYER_MS.set(0);
-            page_layers(w, h);
+            page_layers(w, h)?;
         }
-        _ => page_motion(w, h),
+        9 => page_motion(w, h)?,
+        _ => page_frames(w)?,
     }
-    canvas::commit(true);
+    canvas::commit(true)?;
+    if page == PAGE_FRAMES {
+        pulse()?;
+    }
+    Ok(())
+}
+
+/// Open the single canvas view and draw the first page.
+fn open_canvas() -> Result<()> {
+    FRAMES_SUB.set(event::subscribe(event::FRAMES_DONE, ACT_FRAMES_DONE)?);
+    canvas::push("", ACT_KEY, 0)?;
+    canvas::set_footer("Y next   N exit")?;
+    draw(0)
 }
 
 // --- lifecycle --------------------------------------------------------------
@@ -824,54 +893,58 @@ pub extern "C" fn plugin_deinit() -> i32 {
 #[no_mangle]
 pub extern "C" fn plugin_on_enter() -> i32 {
     log::info(TAG, "enter");
-    PAGE.set(0);
-    canvas::push("", ACT_KEY, 0);
-    canvas::set_footer("Y next   N exit");
-    draw(0);
+    PAGE.set(PAGE_FIRST);
+    log::if_err(TAG, open_canvas());
     0
 }
 
 #[no_mangle]
 pub extern "C" fn plugin_on_exit() -> i32 {
+    let sub = FRAMES_SUB.get();
+    if sub != 0 {
+        log::if_err(TAG, event::unsubscribe(sub));
+        FRAMES_SUB.set(0);
+    }
     0
 }
 
 #[no_mangle]
 pub extern "C" fn plugin_on_tick(uptime_ms: u64) -> i32 {
-    match PAGE.get() {
+    let result = match PAGE.get() {
         PAGE_ANIM if uptime_ms.saturating_sub(LAST_STEP_MS.get()) >= ANIM_STEP_MS => {
             LAST_STEP_MS.set(uptime_ms);
-            anim_tick();
+            anim_tick()
         }
         PAGE_LAYERS if uptime_ms.saturating_sub(LAST_LAYER_MS.get()) >= 1000 => {
             LAST_LAYER_MS.set(uptime_ms);
-            layer_counter_tick();
+            layer_counter_tick()
         }
-        _ => {}
-    }
+        _ => Ok(()),
+    };
+    log::if_err(TAG, result);
     0
 }
 
 #[no_mangle]
 pub extern "C" fn plugin_on_action(action_id: u32, _idx: u32, user_data: u32) -> i32 {
-    match action_id {
-        ACT_WALK_LEG => {
-            walker_leg();
-            return 0;
-        }
-        ACT_KEY => {}
-        _ => return 0,
-    }
-    match user_data {
-        K_Y => {
-            let next = (PAGE.get() + 1) % PAGE_COUNT;
-            PAGE.set(next);
-            draw(next);
-        }
-        K_N => {
-            ui::pop();
-        }
-        _ => {}
-    }
+    let result = match action_id {
+        ACT_WALK_LEG if PAGE.get() == PAGE_SPRITES => walker_leg(),
+        ACT_FRAMES_DONE if user_data == 0 && PAGE.get() == PAGE_FRAMES => pulse(),
+        ACT_KEY => match user_data {
+            K_Y => {
+                let next = (PAGE.get() + 1) % PAGE_COUNT;
+                PAGE.set(next);
+                draw(next)
+            }
+            K_N => {
+                // No tick may draw on the closed canvas.
+                PAGE.set(PAGE_FIRST);
+                ui::pop()
+            }
+            _ => Ok(()),
+        },
+        _ => Ok(()),
+    };
+    log::if_err(TAG, result);
     0
 }

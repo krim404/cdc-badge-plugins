@@ -33,9 +33,14 @@ it the badge shows "no plugin provides this feature" and the counter stays put.
 a caller that is not resident. The counter advances on the provider's status
 action, so the plugin claims residency with `lifecycle::set_resident(true)`
 right before handing over the job and releases it (together with its WiFi
-reservation) when the status arrives.
+reservation) when the status arrives. Without a status within 120 s the job
+counts as failed: the plugin releases residency and WiFi, shows "No answer
+from the printer", leaves the counter as it is and ignores a status that
+arrives later.
 
-The response body is cut at the 32 KiB job limit. The URL is stored in plain
+Only the first 40 lines of the response are printed (the printer plugin
+prints at most two pages of text in any case); an empty response prints
+nothing and shows "Nothing to print". The URL is stored in plain
 NVS, so avoid putting secrets into it. `thermo_printer` 0.2.0 or newer is
 required for text jobs.
 

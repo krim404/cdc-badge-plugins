@@ -5,40 +5,30 @@
 //! these helpers are for plugins that poll the pad directly (games, custom
 //! canvases).
 
-use core::ffi::c_int;
+use crate::{check, ffi, optional, Result};
 
-pub const KEY_0: u8 = 0;
-pub const KEY_1: u8 = 1;
-pub const KEY_2: u8 = 2;
-pub const KEY_3: u8 = 3;
-pub const KEY_4: u8 = 4;
-pub const KEY_5: u8 = 5;
-pub const KEY_6: u8 = 6;
-pub const KEY_7: u8 = 7;
-pub const KEY_8: u8 = 8;
-pub const KEY_9: u8 = 9;
-pub const KEY_Y: u8 = 10;
-pub const KEY_N: u8 = 11;
+pub const KEY_0: u8 = ffi::KEY_0 as u8;
+pub const KEY_1: u8 = ffi::KEY_1 as u8;
+pub const KEY_2: u8 = ffi::KEY_2 as u8;
+pub const KEY_3: u8 = ffi::KEY_3 as u8;
+pub const KEY_4: u8 = ffi::KEY_4 as u8;
+pub const KEY_5: u8 = ffi::KEY_5 as u8;
+pub const KEY_6: u8 = ffi::KEY_6 as u8;
+pub const KEY_7: u8 = ffi::KEY_7 as u8;
+pub const KEY_8: u8 = ffi::KEY_8 as u8;
+pub const KEY_9: u8 = ffi::KEY_9 as u8;
+pub const KEY_Y: u8 = ffi::KEY_Y as u8;
+pub const KEY_N: u8 = ffi::KEY_N as u8;
 
 /// \brief Whether `key` (one of the `KEY_*` constants) is currently held.
 pub fn is_pressed(key: u8) -> bool {
-    unsafe { host_key_pressed(key) }
+    unsafe { ffi::host_key_pressed(key) }
 }
 
 /// \brief Pop the next queued key press, if any.
-/// \return The `KEY_*` code, or `None` when the queue is empty.
-pub fn consume_next() -> Option<u8> {
+/// \return The `KEY_*` code, `Ok(None)` when the queue is empty or its next
+///         entry is a long press, `Err` on failure.
+pub fn consume_next() -> Result<Option<u8>> {
     let mut out: u8 = 0;
-    let rc = unsafe { host_key_consume_next(&mut out) };
-    if rc == 0 {
-        Some(out)
-    } else {
-        None
-    }
-}
-
-#[link(wasm_import_module = "cdc")]
-extern "C" {
-    fn host_key_pressed(key: u8) -> bool;
-    fn host_key_consume_next(out_key: *mut u8) -> c_int;
+    optional(check(unsafe { ffi::host_key_consume_next(&mut out) }).map(|()| out))
 }

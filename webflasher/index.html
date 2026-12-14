@@ -65,6 +65,8 @@
     .plugin-name { font-weight: 600; }
     .plugin-desc { color: var(--text-muted); font-size: 0.9rem; margin-top: 0.15rem; }
     .plugin-meta { color: var(--text-muted); font-size: 0.75rem; margin-top: 0.25rem; }
+    .plugin-perms { font-size: 0.85rem; margin-top: 0.5rem; }
+    .plugin-perms ul { margin: 0.25rem 0 0.5rem 1.25rem; }
     .status { padding: 0.5rem 0.75rem; border-radius: 0.4rem; font-size: 0.85rem; margin-top: 0.5rem; }
     .status.ok { background: rgba(63, 185, 80, 0.15); color: var(--success); }
     .status.err { background: rgba(248, 81, 73, 0.15); color: var(--error); }
@@ -96,7 +98,7 @@
     <div class="card">
       <h2>1. Connect</h2>
       <p style="color:var(--text-muted); margin-bottom: 0.75rem;">
-        Make sure your badge is flashed with a firmware that supports the plugin manager (host API <code id="apiLevel">0.5</code>+).
+        Make sure your badge is flashed with a firmware that supports the plugin manager (host API <code>0.9</code>+).
       </p>
       <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
         <button id="connectBtn">Connect via Serial</button>

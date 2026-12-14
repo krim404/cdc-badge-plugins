@@ -11,9 +11,11 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15"
 
@@ -25,10 +27,15 @@ jobs:
             python3 tools/validate_manifest.py "$m"
           done
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-          components: clippy, rustfmt
+      - name: Compare sdk/host_api.h with the firmware header
+        run: |
+          set -euo pipefail
+          curl -L --fail -o upstream_host_api.h \
+            "https://raw.githubusercontent.com/krim404/cdc-badge-os/release/components/plugin_manager/include/plugin_manager/host_api.h"
+          diff -u sdk/host_api.h upstream_host_api.h
+
+      - name: Install the Rust toolchain of rust-toolchain.toml
+        run: rustup toolchain install
 
       - name: cargo fmt
         run: cargo fmt --all -- --check
@@ -38,10 +45,23 @@ jobs:
       # its own invocation, as in tools/build_all.sh.
       - name: cargo clippy
         run: |
-          cargo clippy --lib --workspace --exclude matrix --target wasm32-unknown-unknown -- -D warnings
-          cargo clippy --lib -p matrix --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy --locked --lib --workspace --exclude matrix --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy --locked --lib -p matrix --target wasm32-unknown-unknown -- -D warnings
+
+      # Host tests of the SDK and the plugins, against stubs of the host
+      # functions; matrix separately for the same reason as above.
+      - name: cargo test
+        run: |
+          cargo test --locked --workspace --exclude matrix
+          cargo test --locked -p matrix
+          cargo test --locked -p congress --features preview
+
+      - name: Tool tests
+        run: |
+          pip install pytest==9.2.0
+          python -m pytest -q tools/tests
 
       - name: cargo build
         run: |
-          cargo build --release --workspace --exclude matrix --target wasm32-unknown-unknown
-          cargo build --release -p matrix --target wasm32-unknown-unknown
+          cargo build --locked --release --workspace --exclude matrix --target wasm32-unknown-unknown
+          cargo build --locked --release -p matrix --target wasm32-unknown-unknown

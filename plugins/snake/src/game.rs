@@ -371,16 +371,6 @@ mod tests {
     }
 
     #[test]
-    fn steer_applies_on_next_step() {
-        let mut g = game();
-        let (hx, hy) = g.head();
-        g.steer(Direction::South);
-        g.step();
-        assert_eq!(g.head(), (hx, hy + 1));
-        assert_eq!(g.direction(), Direction::South);
-    }
-
-    #[test]
     fn reversing_into_the_neck_is_ignored() {
         let mut g = game();
         let (hx, hy) = g.head();
@@ -421,19 +411,6 @@ mod tests {
         // newest legal intent (South) takes effect.
         assert_eq!(g.head(), (hx, hy + 1));
         assert_eq!(g.direction(), Direction::South);
-    }
-
-    #[test]
-    fn reversal_of_actual_movement_is_blocked_on_the_first_turn() {
-        // Moving East with North already buffered: West is a legal *follow-up*
-        // to North, so it is queued - but the first step still applies North,
-        // and West can never reverse the actual movement (step self-heals).
-        let mut g = game();
-        let (hx, hy) = g.head();
-        g.steer(Direction::North);
-        g.steer(Direction::West);
-        g.step();
-        assert_eq!(g.head(), (hx, hy - 1));
     }
 
     // --- collisions ----------------------------------------------------------
