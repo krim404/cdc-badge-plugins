@@ -2,7 +2,7 @@
   "id": "print_counter",
   "version": "0.1.0",
   "author": "krim",
-  "icon": "paragraph",
+  "icon_bitmap": "7FF04018401C4016401E401A463A461A5F9A5F9A461A461A401A400240027FFE",
   "host_api_level_min": "0.9",
   "linear_memory_kb": 320,
   "i18n": {

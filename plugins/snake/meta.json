@@ -2,7 +2,7 @@
   "id": "snake",
   "version": "0.1.0",
   "author": "krim",
-  "icon": "game",
+  "icon_bitmap": "0004000E7F8ED5447FC001403FC055407FC0501E7FF6555F3FFF001C00000000",
   "host_api_level_min": "0.9",
   "linear_memory_kb": 192,
   "i18n": {

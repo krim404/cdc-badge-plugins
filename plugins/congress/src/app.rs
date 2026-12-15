@@ -938,6 +938,16 @@ mod host {
             }
         }
 
+        /// \brief Add `key` to the loaded favorites and store them; unloaded or full favorites stay unchanged.
+        fn add_fav(&mut self, key: u64) {
+            if self.loaded.favs
+                && self.model.favs.insert(key)
+                && !save_blob(NVS_FAVS, &self.model.favs.to_blob())
+            {
+                self.model.favs.toggle(key);
+            }
+        }
+
         fn open_alarm_dialog(&mut self, i: usize) {
             if !self.loaded.alarms {
                 toast(&tr(key::ERR_LOAD));
@@ -1018,14 +1028,15 @@ mod host {
                     if let Err(e) = nvs::set_u32(NVS_TRAVEL, u32::from(travel)) {
                         warn(NVS_TRAVEL, e);
                     }
-                    let ring = self
+                    let alarm = self
                         .model
                         .schedule()
                         .and_then(|s| s.events.get(i))
                         .and_then(|e| self.model.alarms.get(e.key))
-                        .map(|a| a.ring);
-                    if let Some(ring) = ring {
-                        let at = fmt_day_time(&SdkTr, &to_local(ring, offset));
+                        .copied();
+                    if let Some(a) = alarm {
+                        self.add_fav(a.key);
+                        let at = fmt_day_time(&SdkTr, &to_local(a.ring, offset));
                         toast(&fill(&tr(key::ALARM_SET), &[("time", &at)]));
                     }
                     self.draw(false);

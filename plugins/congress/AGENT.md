@@ -21,8 +21,8 @@ Send `PLUGIN CMD congress <command>`. The badge starts the plugin headless if ne
 | `list [offset]` | List My plan and alarm events, one page per call. |
 | `fav <id>` | Add a favorite. |
 | `unfav <id>` | Remove a favorite. |
-| `alarm <id> <travel_min>` | Set an alarm `travel_min` minutes (0 to 120) before the start. Needs the event in the cached schedule and a set clock. |
-| `unalarm <id>` | Remove the alarm. |
+| `alarm <id> <travel_min>` | Set an alarm `travel_min` minutes (0 to 120) before the start and add the event to the favorites while they have room. Needs the event in the cached schedule and a set clock. |
+| `unalarm <id>` | Remove the alarm. The favorite stays; remove it with `unfav`. |
 
 Changing commands reply `CG OK`. `fav` and `unfav` are idempotent.
 
@@ -46,7 +46,7 @@ CG <uid> <YYYY-MM-DDTHH:MM local> <alarm travel min or -> <fav|hub|personal|-> <
 
 1. Read the feed and pick talks that fit the user's interests.
 2. Send `fav <uid>` for each talk.
-3. Send `alarm <uid> <travel_min>` with a sensible walking time, for example 10 to 15 minutes between distant rooms.
+3. Send `alarm <uid> <travel_min>` with a sensible walking time, for example 10 to 15 minutes between distant rooms. This also favorites the talk, so step 2 is optional for talks with an alarm.
 4. Check with `list`.
 
 The user sees the result in My plan, the first entry of the start menu, after opening the plugin.

@@ -17,11 +17,12 @@ import generate_catalog  # noqa: E402
 BASE_URL = "https://example.org/rel"
 
 
-def write_plugin(root: Path, top: str, plugin_id: str, lang: bool = False) -> None:
+def write_plugin(root: Path, top: str, plugin_id: str, lang: bool = False,
+                 extra: dict = None) -> None:
     plugin_dir = root / top / plugin_id
     plugin_dir.mkdir(parents=True)
     meta = {"id": plugin_id, "version": "1.0.0", "host_api_level_min": "0.8",
-            "linear_memory_kb": 64, "capabilities": {"wifi": True}}
+            "linear_memory_kb": 64, "capabilities": {"wifi": True}, **(extra or {})}
     (plugin_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
     dist = root / "dist"
     dist.mkdir(exist_ok=True)
@@ -67,6 +68,19 @@ class GenerateCatalogTest(unittest.TestCase):
                 self.assertEqual(entry[f"{kind}_size"], len(data))
         self.assertIn("lang_sha256", matrix)
         self.assertNotIn("lang_url", snake)
+
+    def test_icon_fields_are_copied_only_when_set(self):
+        bitmap = "F" * 64
+        write_plugin(self.root, "plugins", "matrix", extra={"icon_bitmap": bitmap})
+        write_plugin(self.root, "plugins", "snake", extra={"icon": "game"})
+        write_plugin(self.root, "plugins", "webserver")
+        matrix, snake, webserver = self.catalog()["plugins"]
+        self.assertEqual(matrix["icon_bitmap"], bitmap)
+        self.assertNotIn("icon", matrix)
+        self.assertEqual(snake["icon"], "game")
+        self.assertNotIn("icon_bitmap", snake)
+        self.assertNotIn("icon", webserver)
+        self.assertNotIn("icon_bitmap", webserver)
 
     def test_missing_built_file_stops_the_catalog(self):
         write_plugin(self.root, "plugins", "snake")

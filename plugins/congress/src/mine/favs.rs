@@ -71,6 +71,11 @@ impl FavSet {
             }
         }
     }
+
+    /// \brief Add `key`; returns whether the set changed. A key already present or a full set leaves it unchanged.
+    pub fn insert(&mut self, key: u64) -> bool {
+        !self.contains(key) && self.toggle(key)
+    }
 }
 
 #[cfg(test)]
@@ -87,6 +92,20 @@ mod tests {
         assert!(!f.contains(99_999));
         assert!(!f.toggle(3));
         assert!(!f.contains(3));
+    }
+
+    #[test]
+    fn insert_adds_once_and_respects_the_cap() {
+        let mut f = FavSet::default();
+        assert!(f.insert(7));
+        assert!(!f.insert(7));
+        assert!(f.contains(7));
+        for k in 0..FAV_MAX as u64 {
+            f.insert(k);
+        }
+        assert!(!f.insert(99_999));
+        assert!(!f.contains(99_999));
+        assert!(!f.insert(7) && f.contains(7));
     }
 
     #[test]

@@ -49,7 +49,7 @@ generated crate docs (`cargo doc -p cdc-badge-plugin --open`) for the full API.
 |--------|-----|
 | `ffi` | Raw `extern "C"` declarations. Stick to the safe wrappers above this unless you really need it. |
 | `log` | `log::info(tag, msg)`, etc. |
-| `ui` | Toast/message/confirm/list/info builders. `ui::ListBuilder` makes lists ergonomic. `ui::view_image(bytes)` and `ui::view_markdown(text)` open the image and Markdown viewers (no capability); `fs::view_image(name)` and `fs::view_markdown(name)` show a file of the plugin folder (`vfat`). Markdown links follow the [link rule](capabilities.md#display-rules). |
+| `ui` | Toast/message/confirm/list/info builders. `ui::ListBuilder` makes lists ergonomic. `ui::view_image(bytes)` and `ui::view_markdown(text)` open the image and Markdown viewers (no capability); `fs::view_image(name)` and `fs::view_markdown(name)` show a file of the plugin folder (`vfat`). Markdown links follow the [link rule](capabilities.md#display-rules). `ui::set_count(n)` sets the count bubble on the plugin's favorite tile and in the plugin list, `ui::push_icon_picker` and `ui::icon_id(name)` pick and look up built-in icons, `canvas::draw_icon` draws one (all firmware 0.9.1 and newer; a plugin that uses one does not load on 0.9.0). |
 | `http` | `http::Request` for HTTP requests, `http::open_in_browser(url)` opens a URL in the badge browser. Needs `http: true`. |
 | `time` | `time::uptime_ms()`, `time::local_time()`, ... |
 | `alarm` | Alarms the firmware rings for the plugin, also while it is not loaded: `alarm::add_once(unix_time, label)`, `alarm::add_repeat(hour, minute, days, label)`, `alarm::remove(id)`, `alarm::clear()`, `alarm::list()`. Needs `alarm: true`. |

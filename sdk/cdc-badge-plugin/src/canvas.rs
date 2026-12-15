@@ -209,6 +209,15 @@ pub fn draw_bitmap(x: i16, y: i16, w: i16, h: i16, data: &[u8]) -> Result<()> {
     check(unsafe { ffi::host_view_canvas_draw_bitmap(x, y, w, h, crate::slice_ptr(data), len) })
 }
 
+/// \brief Draw built-in icon `icon_id` (see [`crate::ui::push_icon_picker`]),
+///        16x16 with its top left at (x, y); set pixels in the current ink,
+///        the others transparent. Firmware 0.9.1 and newer; a plugin that
+///        imports it does not load on 0.9.0.
+/// \return `Err(Error::InvalidArg)` for an invalid id.
+pub fn draw_icon(x: i16, y: i16, icon_id: u16) -> Result<()> {
+    check(unsafe { ffi::host_view_canvas_draw_icon(x, y, icon_id) })
+}
+
 /// \brief Draw a horizontal line.
 pub fn hline(x: i16, y: i16, w: i16) -> Result<()> {
     check(unsafe { ffi::host_view_canvas_hline(x, y, w) })
@@ -456,15 +465,15 @@ pub fn frames_set(width: u16, height: u16, bitmaps: &[u8]) -> Result<u32> {
 ///
 /// Shows frames `first`, `first + 1`, ... `first + length - 1` (with
 /// `backward`: counting down from `first`) with their box at body-local
-/// `(x, y)`, each for at least `frame_ms` ([`FRAMES_MIN_FRAME_MS`] to
+/// `(x, y)`, one every `frame_ms` ([`FRAMES_MIN_FRAME_MS`] to
 /// [`FRAMES_MAX_FRAME_MS`]; [`FRAMES_DEFAULT_FRAME_MS`] is one partial
-/// refresh). A frame replaces its whole box. Then the canvas content shows
-/// again as the final frame, refreshed as `final_refresh`: draw the picture
-/// that should stay before playing.
+/// refresh); frames that are overdue on a slow panel are skipped. A frame
+/// replaces its whole box. Then, `length * frame_ms` after the first frame,
+/// the canvas content shows again as the final frame, refreshed as
+/// `final_refresh`: draw the picture that should stay before playing.
 ///
 /// The firmware owns the pacing and the refreshes: intermediate frames are
-/// flash-free partial refreshes, and a frame advances only once it is on the
-/// panel. Any key press and any view or modal covering the canvas skip to the
+/// flash-free partial refreshes, and the sequence keeps its total time. Any key press and any view or modal covering the canvas skip to the
 /// final frame; the key still reaches the plugin as usual. Toasts wait while
 /// a sequence runs. [`crate::event::FRAMES_DONE`] fires at the final frame. A
 /// running sequence is replaced without the event.
@@ -522,7 +531,7 @@ pub fn frames_state() -> Option<u32> {
     u32::try_from(unsafe { ffi::host_frames_state() }).ok()
 }
 
-/// \brief Add a slider widget. Host steps the value on left/right keys.
+/// \brief Add a slider widget. While focused, 6 and 2 increase by `step`, 4 and 8 decrease.
 pub fn add_slider(widget_id: u32, min: i32, max: i32, initial: i32, step: i32) -> Result<()> {
     check(unsafe { ffi::host_view_canvas_add_slider(widget_id, min, max, initial, step) })
 }

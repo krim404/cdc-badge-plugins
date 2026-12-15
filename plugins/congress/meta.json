@@ -2,19 +2,19 @@
   "id": "congress",
   "version": "0.1.0",
   "author": "krim",
-  "icon": "info",
+  "icon_bitmap": "FFFF8015AAAB8255ABAB83F5ABAB8757AAABFFFF018063C6F7EFF7EF00000000",
   "host_api_level_min": "0.9",
   "linear_memory_kb": 1536,
   "i18n": {
     "default_language": "en",
     "meta": {
       "name": {
-        "en": "Congress",
-        "de": "Congress"
+        "en": "Congress (40C3)",
+        "de": "Congress (40C3)"
       },
       "description": {
-        "en": "Congress schedule, favorites and alarms.",
-        "de": "Kongress-Fahrplan, Favoriten und Alarme."
+        "en": "Schedule for the 40C3 (40th Chaos Communication Congress, December 2026) with My plan, favorites and alarms.",
+        "de": "Fahrplan für den 40C3 (40. Chaos Communication Congress, Dezember 2026) mit Mein Plan, Favoriten und Alarmen."
       }
     },
     "strings": {
@@ -112,7 +112,7 @@
       "help_title_day": { "en": "Help: Schedule", "de": "Hilfe: Fahrplan" },
       "help_day": { "en": "2/8 select talk\n1/7 page\n4/6 day\nY open talk\n3 menu\n9 help\nN back to the start menu", "de": "2/8 Vortrag wählen\n1/7 blättern\n4/6 Tag\nY Vortrag öffnen\n3 Menü\n9 Hilfe\nN zurück zum Startmenü" },
       "help_title_detail": { "en": "Help: Talk", "de": "Hilfe: Vortrag" },
-      "help_detail": { "en": "Y add to or remove from My plan\n1 set alarm\n2/8 scroll text\n3 menu\n9 help\nN back", "de": "Y in Mein Plan aufnehmen oder entfernen\n1 Alarm stellen\n2/8 Text scrollen\n3 Menü\n9 Hilfe\nN zurück" },
+      "help_detail": { "en": "Y add to or remove from My plan\n1 set alarm, also adds to My plan\n2/8 scroll text\n3 menu\n9 help\nN back", "de": "Y in Mein Plan aufnehmen oder entfernen\n1 Alarm stellen, nimmt in Mein Plan auf\n2/8 Text scrollen\n3 Menü\n9 Hilfe\nN zurück" },
       "help_title_my_day": { "en": "Help: My plan", "de": "Hilfe: Mein Plan" },
       "help_my_day": { "en": "Favorites, hub favorites, shifts and alarms.\n4/6 day\nY open next\n3 menu\n9 help\nN back to the start menu", "de": "Favoriten, Hub-Favoriten, Schichten und Alarme.\n4/6 Tag\nY Nächstes öffnen\n3 Menü\n9 Hilfe\nN zurück zum Startmenü" },
       "help_title_info": { "en": "Help: Info", "de": "Hilfe: Info" },

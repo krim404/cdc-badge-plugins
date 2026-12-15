@@ -61,12 +61,14 @@ def build_catalog(repo_root: Path, release_base_url: str, version: str,
             "author": manifest.get("author", ""),
             "name": english(i18n_meta.get("name", plugin_id)),
             "description": english(i18n_meta.get("description", "")),
-            "icon": manifest.get("icon", "info"),
             "host_api_level_min": manifest.get("host_api_level_min", "0.9"),
             "linear_memory_kb": manifest.get("linear_memory_kb", 64),
             "capabilities": manifest.get("capabilities", {}),
             "prerequisites": manifest.get("prerequisites", {}),
         }
+        for field in ("icon", "icon_bitmap"):
+            if manifest.get(field):
+                entry[field] = manifest[field]
         add_file(entry, "wasm", wasm_path, f"{release_base_url}/{plugin_id}.wasm")
         add_file(entry, "meta", dist_meta_path, f"{release_base_url}/{plugin_id}.meta.json")
         lang_path = dist_dir / f"{plugin_id}.lang.json"

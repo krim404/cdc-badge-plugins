@@ -8,7 +8,22 @@
       "received": "Neue Nachricht",
       "empty_inbox": "Noch keine Nachrichten",
       "receive_off": "Empfang nicht verfügbar",
-      "send_failed": "Nicht gesendet"
+      "send_failed": "Nicht gesendet",
+      "sent": "Zugestellt",
+      "send_declined": "Abgelehnt",
+      "send_not_installed": "Dort ist Mini Messenger nicht installiert",
+      "send_unreachable": "Außer Reichweite oder keine Antwort",
+      "menu_clear": "Postfach leeren",
+      "hint_inbox": "[Y] Lesen [3] Menü [N] Zurück",
+      "ctx_delete": "Nachricht löschen",
+      "ctx_mark_read": "Als gelesen markieren",
+      "ctx_mark_unread": "Als ungelesen markieren",
+      "ctx_all_read": "Alle als gelesen markieren",
+      "delete_confirm": "Diese Nachricht löschen?",
+      "clear_confirm": "Alle Nachrichten löschen?",
+      "cleared": "Postfach geleert",
+      "save_failed": "Nachricht nicht gespeichert",
+      "paired": "gekoppelt"
     }
   }
 }

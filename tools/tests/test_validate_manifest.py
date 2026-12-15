@@ -1,4 +1,4 @@
-"""Tests for the --wasm check of tools/validate_manifest.py.
+"""Tests for the icon and --wasm checks of tools/validate_manifest.py.
 
 Run from the repo root: python3 -m unittest discover -s tools/tests
 """
@@ -45,6 +45,26 @@ class WasmMemoryTest(unittest.TestCase):
             vm.check_wasm_memory({}, defined_memory(2))
         with self.assertRaises(vm.ManifestError):
             vm.check_wasm_memory({"linear_memory_kb": 1024}, defined_memory(17))
+
+
+class IconTest(unittest.TestCase):
+    BITMAP = "0123456789abcdefABCDEF" + "0" * 42
+
+    def test_valid_icons(self):
+        for manifest in ({}, {"icon": "sun"}, {"icon": "plugin"}, {"icon": "glyph:03"},
+                         {"icon": "glyph:fe"}, {"icon_bitmap": self.BITMAP},
+                         {"icon": "", "icon_bitmap": self.BITMAP}):
+            vm.check_icon(manifest)
+
+    def test_invalid_icons(self):
+        for manifest in ({"icon": "info2"}, {"icon": "Sun"}, {"icon": "GLYPH:03"},
+                         {"icon": "glyph:3"}, {"icon": "glyph:003"}, {"icon": "glyph:00"},
+                         {"icon": "glyph:20"}, {"icon": "glyph:FF"},
+                         {"icon_bitmap": self.BITMAP[:-1]}, {"icon_bitmap": self.BITMAP + "0"},
+                         {"icon_bitmap": "g" + self.BITMAP[1:]},
+                         {"icon": "sun", "icon_bitmap": self.BITMAP}):
+            with self.assertRaises(vm.ManifestError, msg=manifest):
+                vm.check_icon(manifest)
 
 
 if __name__ == "__main__":

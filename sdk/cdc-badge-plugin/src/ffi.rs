@@ -89,6 +89,33 @@ pub struct ScanResultRaw {
     pub name: [u8; 32],
 }
 
+/// Mirrors `host_ftm_result_t` in host_api.h.
+#[repr(C)]
+pub struct FtmResultRaw {
+    pub status: u8,
+    pub rssi: i8,
+    pub frames: u8,
+    pub reserved: u8,
+    pub dist_cm: u32,
+}
+
+/// Mirrors `ble_rssi_sample_t` in host_api.h.
+#[repr(C)]
+pub struct RssiSampleRaw {
+    pub rssi: i8,
+    pub reserved: [u8; 3],
+    pub age_ms: u32,
+}
+
+/// Mirrors `host_msg_sender_t` in host_api.h.
+#[repr(C)]
+pub struct MsgSenderRaw {
+    pub name: [u8; HOST_MSG_SENDER_NAME_MAX as usize],
+    pub addr: [u8; 6],
+    pub addr_type: u8,
+    pub known: u8,
+}
+
 /// \brief C struct mirrors made of integers and integer arrays only, for
 ///        which all-zero bytes are a valid value.
 ///
@@ -98,4 +125,7 @@ pub(crate) unsafe trait Zeroable {}
 unsafe impl Zeroable for HostAlarm {}
 unsafe impl Zeroable for WifiScanRaw {}
 unsafe impl Zeroable for ScanResultRaw {}
+unsafe impl Zeroable for MsgSenderRaw {}
+unsafe impl Zeroable for FtmResultRaw {}
+unsafe impl Zeroable for RssiSampleRaw {}
 unsafe impl Zeroable for crate::ble::RemoteChar {}

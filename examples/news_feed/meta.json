@@ -2,7 +2,7 @@
   "id": "news_feed",
   "version": "0.1.0",
   "author": "krim",
-  "icon": "info",
+  "icon_bitmap": "0000FFFF8001BFFD8001BEFDAA01B6FDAA01BEFD80019555800195558001FFFF",
   "host_api_level_min": "0.9",
   "linear_memory_kb": 384,
   "i18n": {

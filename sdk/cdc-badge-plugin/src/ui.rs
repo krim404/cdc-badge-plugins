@@ -509,6 +509,52 @@ pub fn push_color_picker(r: u8, g: u8, b: u8, action_id: u32) -> Result<()> {
     check(unsafe { ffi::host_ui_push_color_picker(r, g, b, action_id) })
 }
 
+/// \brief First id of the 16x16 bitmap icons. Lower ids (0x001 to 0x0FF) are
+///        the CP437 glyphs of the built-in font, named `"glyph:XX"`; 0 is no
+///        icon. The id table is in the manifest docs.
+pub const HOST_ICON_BITMAP_BASE: u16 = ffi::HOST_ICON_BITMAP_BASE as u16;
+
+/// \brief Push the icon picker: the bitmap icons, then the glyphs. Firmware
+///        0.9.1 and newer; a plugin that imports it does not load on 0.9.0.
+///
+/// Fires `action_id` on Y with `idx` = the chosen icon id and
+/// `user_data = 1`; read the id via [`consume_input_int`] as well. On N it
+/// fires with `user_data = 0`. The view pops itself first.
+/// \param title     View header text.
+/// \param preselect Icon id selected first; an invalid id selects the first icon.
+/// \param action_id Action id echoed back to the plugin.
+pub fn push_icon_picker(title: &str, preselect: u16, action_id: u32) -> Result<()> {
+    let t = cstring(title)?;
+    check(unsafe { ffi::host_ui_push_icon_picker(t.as_ptr(), preselect, action_id) })
+}
+
+/// \brief Id of the built-in icon \p name (`"sun"`, `"glyph:03"`). Firmware
+///        0.9.1 and newer; a plugin that imports it does not load on 0.9.0.
+/// \return The icon id (greater than 0), `Ok(None)` for an unknown name, `Err`
+///         on failure.
+pub fn icon_id(name: &str) -> Result<Option<u16>> {
+    let n = cstring(name)?;
+    let rc = unsafe { ffi::host_ui_icon_id(n.as_ptr()) };
+    match u16::try_from(rc) {
+        Ok(id) => Ok(Some(id)),
+        Err(_) => optional(Err(Error::from_code(rc))),
+    }
+}
+
+/// \brief Set the count the plugin shows: a bubble on its favorite tile of
+///        the unlocked screen and in the plugin list (`"99+"` above 99).
+///        Firmware 0.9.1 and newer; a plugin that imports it does not load
+///        on 0.9.0.
+///
+/// The firmware keeps the last count of each plugin across unloads and
+/// restarts; uninstalling the plugin removes it.
+/// \param count The count; 0 hides the bubble.
+/// \return `Err(Error::NoMemory)` when the counts of 16 plugins are already
+///         stored, `Err(Error::Generic)` when the count could not be stored.
+pub fn set_count(count: u16) -> Result<()> {
+    check(unsafe { ffi::host_ui_set_count(count) })
+}
+
 /// \brief Read the integer payload of the most recent slider / number
 ///        entry view that produced a confirmation event. A cancelled input
 ///        has no payload and returns `Ok(None)` (the confirm handler tells the

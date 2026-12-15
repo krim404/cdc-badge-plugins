@@ -2,7 +2,7 @@
   "id": "thermo_printer",
   "version": "0.2.0",
   "author": "krim",
-  "icon": "info",
+  "icon_bitmap": "2004700E781EFFFFAAABDD5DAAABFFFFC00320042DB420042EB420042AAC1550",
   "host_api_level_min": "0.9",
   "linear_memory_kb": 576,
   "i18n": {

@@ -2,7 +2,7 @@
   "id": "grove_led",
   "version": "0.1.0",
   "author": "krim",
-  "icon": "info",
+  "icon_bitmap": "0000240018000000FFFF00007A8A7BD47A8A7BD40000FFFF0000000000000000",
   "host_api_level_min": "0.9",
   "linear_memory_kb": 192,
   "i18n": {

@@ -328,3 +328,56 @@ pub fn consume_notification(buf: &mut [u8]) -> Result<Option<(u16, usize)>> {
         Err(Error::from_code(n))
     }
 }
+
+/// \brief Whether a device of the last [`scan_results`] is a badge: its
+///        advertising carries the badge-to-badge transfer service (beacon).
+/// \return `Err(Error::NotFound)` if `addr` is not in the last results.
+pub fn scan_is_badge(addr: &[u8; 6]) -> Result<bool> {
+    let rc = unsafe { ffi::host_ble_scan_is_badge(addr.as_ptr()) };
+    if rc < 0 {
+        check(rc)?;
+    }
+    Ok(rc == 1)
+}
+
+/// \brief One advertising packet of the tracked device.
+#[derive(Debug, Clone, Copy)]
+pub struct RssiSample {
+    /// Signal strength in dBm.
+    pub rssi: i8,
+    /// Time since the packet arrived.
+    pub age_ms: u32,
+}
+
+/// \brief RSSI tracking of one address; stopped when the guard is dropped.
+///
+/// Samples are taken during any scan ([`scan_start`] or background
+/// searches), also when the scan result list is full.
+#[must_use = "dropping the guard stops tracking"]
+pub struct Track(());
+
+impl Track {
+    /// \brief Start recording every advertising packet from `addr`
+    ///        (byte order of [`ScanResult::addr`]).
+    /// \return `Err(Error::Busy)` if another plugin tracks.
+    pub fn start(addr: &[u8; 6]) -> Result<Self> {
+        check(unsafe { ffi::host_ble_track_start(addr.as_ptr()) })?;
+        Ok(Self(()))
+    }
+
+    /// \brief Take the samples recorded since the last call, oldest first;
+    ///        the badge keeps the newest 32.
+    pub fn samples(&self, max: usize) -> Result<Vec<RssiSample>> {
+        let mut raw: Vec<ffi::RssiSampleRaw> = crate::zeroed_vec(max);
+        let mut count = max;
+        check(unsafe { ffi::host_ble_track_samples(raw.as_mut_ptr(), &mut count) })?;
+        raw.truncate(count.min(max));
+        Ok(raw.iter().map(|s| RssiSample { rssi: s.rssi, age_ms: s.age_ms }).collect())
+    }
+}
+
+impl Drop for Track {
+    fn drop(&mut self) {
+        crate::log::if_err("ble", check(unsafe { ffi::host_ble_track_stop() }));
+    }
+}

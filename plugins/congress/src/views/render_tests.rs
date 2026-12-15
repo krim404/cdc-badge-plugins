@@ -159,14 +159,18 @@ fn every_screen_shows_clock() {
 
 #[test]
 fn start_menu_without_clock() {
-    let r = render(&Screen::Start(Default::default()), &ctx_no_clock());
+    let f = ctx_no_clock();
+    let r = render(&Screen::Start(Default::default()), &f);
     assert!(r.texts().contains(&"--:--".into()));
     assert!(
         r.texts().contains(&"40C3 schedule".into()),
         "{:?}",
         r.texts()
     );
-    assert!(r.texts().contains(&"My plan (0)".into()), "{:?}", r.texts());
+    let n = super::myday::items(&f.cx(), super::my_plan_day(&f.cx())).len();
+    assert!(n > 0);
+    let plan = alloc::format!("My plan ({n})");
+    assert!(r.texts().contains(&plan), "{:?}", r.texts());
 }
 
 #[test]

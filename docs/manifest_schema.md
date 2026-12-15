@@ -11,12 +11,63 @@ The firmware rejects a manifest that repeats a key within one object, gives a fi
 | `id` | string | yes | Used as filename stem, NVS namespace prefix and secure-element slot owner. `[a-z][a-z0-9_]{1,31}` (2-32 chars); the firmware refuses any other id. |
 | `version` | string | yes | SemVer `MAJOR.MINOR.PATCH`. |
 | `author` | string | no | Free text. |
-| `icon` | string | no | Built-in icon identifier (`info`, `battery`, `ha`, ...). |
+| `icon` | string | no | Built-in icon: a bitmap icon name or `glyph:XX`. See [Icon](#icon). |
+| `icon_bitmap` | string | no | Own 16x16 icon, 64 hex digits. See [Icon](#icon). |
 | `host_api_level_min` | string | yes | Minimum host API level required, `MAJOR.MINOR`. The firmware loads the plugin if the major matches its own and the minor is not higher. |
 | `linear_memory_kb` | int | no | Linear memory limit, 16-4096 KB, default 64. The firmware rounds it up to whole 64 KB WebAssembly pages and caps the plugin's linear memory with it: `memory.grow` beyond it returns -1, and a module whose initial memory is larger does not load. See [Choosing `linear_memory_kb`](#choosing-linear_memory_kb). |
 | `i18n` | object | no | Localised strings (see below). |
 | `capabilities` | object | no | What the plugin is allowed to do. |
 | `prerequisites` | object | no | What the host must establish before running the plugin. |
+
+## Icon
+
+The badge shows a plugin with a 16x16 icon. A manifest sets it with at most one of two fields; a manifest with both does not load. Without either, the badge shows the built-in `plugin` icon.
+
+- `icon`: a built-in icon by name, spelled exactly as in the table below. An unknown name does not load.
+- `icon_bitmap`: an own icon as exactly 64 hex digits (upper or lower case), 32 bytes: 16 rows top to bottom, 2 bytes per row, the most significant bit of the first byte is the leftmost pixel, a set bit is black.
+
+The built-in icons share one id space. The ids and names are a stable public contract; new icons are only appended.
+
+| Id | Name |
+|----|------|
+| `0x001`-`0x0FF` | `glyph:XX` |
+| `0x100` | `sun` |
+| `0x101` | `alarm` |
+| `0x102` | `calendar` |
+| `0x103` | `key` |
+| `0x104` | `mail` |
+| `0x105` | `wifi` |
+| `0x106` | `bluetooth` |
+| `0x107` | `beacon` |
+| `0x108` | `usb` |
+| `0x109` | `lock` |
+| `0x10A` | `gear` |
+| `0x10B` | `star` |
+| `0x10C` | `heart` |
+| `0x10D` | `info` |
+| `0x10E` | `sensor` |
+| `0x10F` | `camera` |
+| `0x110` | `music` |
+| `0x111` | `game` |
+| `0x112` | `chat` |
+| `0x113` | `user` |
+| `0x114` | `card` |
+| `0x115` | `printer` |
+| `0x116` | `home` |
+| `0x117` | `globe` |
+| `0x118` | `plugin` |
+
+`glyph:XX` is the CP437 glyph with code `0xXX` of the badge's built-in font: `glyph:` followed by exactly two hex digits, case-insensitive, upper case canonical (`glyph:03` is a heart). The empty glyphs `glyph:00`, `glyph:20` and `glyph:FF` are no icon and do not load. A glyph shows at text size 2, its 10x14 visible pixels centered in the 16x16 cell.
+
+```json
+"icon": "gear"
+```
+
+```json
+"icon_bitmap": "030003601B601B6D1B6E1B6CDB6CDFFC6FFC3FFC3FFC1FF81FF80FF007E007E0"
+```
+
+The icon shows black on white and inverted when focused, so it must read both ways.
 
 ## Choosing `linear_memory_kb`
 

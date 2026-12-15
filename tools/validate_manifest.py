@@ -37,7 +37,7 @@ RMEM_NAME_MAX = header_define("HOST_RMEM_NAME_MAX")
 ECC_NAME_MAX = header_define("HOST_ECC_NAME_MAX")
 
 REQUIRED_STRINGS = ("id", "version", "host_api_level_min")
-OPTIONAL_STRINGS = ("author", "icon")
+OPTIONAL_STRINGS = ("author", "icon", "icon_bitmap")
 ID_PATTERN = re.compile(r"[a-z][a-z0-9_]{1,31}")
 VERSION_PATTERN = re.compile(r"\d+\.\d+\.\d+")
 API_LEVEL_PATTERN = re.compile(r"(\d{1,5})\.(\d{1,5})")
@@ -58,6 +58,18 @@ WASM_IMPORT_FUNC = 0
 WASM_IMPORT_TABLE = 1
 WASM_IMPORT_MEMORY = 2
 WASM_LIMITS_HAS_MAX = 0x01
+
+# Built-in icons of the firmware (cdc_views Icons.h, IconArt.inc): the bitmap icons
+# in id order from 0x100, and the CP437 glyphs "glyph:XX" except the empty ones.
+BITMAP_ICON_NAMES = (
+    "sun", "alarm", "calendar", "key", "mail", "wifi", "bluetooth", "beacon", "usb",
+    "lock", "gear", "star", "heart", "info", "sensor", "camera", "music", "game",
+    "chat", "user", "card", "printer", "home", "globe", "plugin",
+)
+GLYPH_ICON_PATTERN = re.compile(r"glyph:([0-9A-Fa-f]{2})")
+EMPTY_GLYPHS = {0x00, 0x20, 0xFF}
+# 16 rows of 2 bytes, most significant bit = leftmost pixel, set bit = black.
+ICON_BITMAP_PATTERN = re.compile(r"[0-9A-Fa-f]{64}")
 
 # Prerequisites the firmware checks (Prerequisites.cpp); any other name stops the start.
 KNOWN_PREREQUISITES = {
@@ -161,6 +173,21 @@ def check_i18n(i18n) -> None:
         raise ManifestError("i18n.meta.name is required")
 
 
+def check_icon(manifest) -> None:
+    """An empty string counts as absent, as in the firmware."""
+    name = manifest.get("icon", "")
+    bitmap = manifest.get("icon_bitmap", "")
+    if name and bitmap:
+        raise ManifestError("'icon' and 'icon_bitmap' are mutually exclusive")
+    if name and name not in BITMAP_ICON_NAMES:
+        glyph = GLYPH_ICON_PATTERN.fullmatch(name)
+        if not glyph or int(glyph.group(1), 16) in EMPTY_GLYPHS:
+            raise ManifestError(f"icon '{name}' is neither a built-in icon name nor a "
+                                "non-empty 'glyph:XX'")
+    if bitmap and not ICON_BITMAP_PATTERN.fullmatch(bitmap):
+        raise ManifestError("icon_bitmap must be exactly 64 hex digits")
+
+
 def check_capabilities(manifest_id: str, caps) -> None:
     if not is_object(caps):
         raise ManifestError("capabilities must be an object")
@@ -251,6 +278,7 @@ def check_manifest(manifest) -> None:
     if not VERSION_PATTERN.fullmatch(manifest["version"]):
         raise ManifestError(f"version must be semver MAJOR.MINOR.PATCH, got '{manifest['version']}'")
     check_api_level(manifest["host_api_level_min"])
+    check_icon(manifest)
 
     lm = manifest.get("linear_memory_kb", LINEAR_MEMORY_DEFAULT_KB)
     if not is_int(lm) or not LINEAR_MEMORY_MIN_KB <= lm <= LINEAR_MEMORY_MAX_KB:

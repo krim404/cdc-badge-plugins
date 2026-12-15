@@ -2,7 +2,7 @@
   "id": "ble_scanner",
   "version": "0.1.0",
   "author": "krim",
-  "icon": "sensor",
+  "icon_bitmap": "000007E008B0107820B4406240C24182418240024C022C041008081007E00000",
   "host_api_level_min": "0.9",
   "linear_memory_kb": 192,
   "i18n": {

@@ -2,7 +2,7 @@
   "id": "home_assistant",
   "version": "0.1.0",
   "author": "krim",
-  "icon": "ha",
+  "icon_bitmap": "018002400420081011882244424281814082589A64A664A65ABA41C240827FFE",
   "host_api_level_min": "0.9",
   "linear_memory_kb": 768,
   "i18n": {

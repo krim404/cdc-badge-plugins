@@ -2,7 +2,7 @@
   "id": "mini_messenger",
   "version": "0.1.0",
   "author": "krim",
-  "icon": "notes",
+  "icon_bitmap": "00010006003E00CC071C1834E06830D80DB0035005B00D6018A000C000400040",
   "host_api_level_min": "0.9",
   "linear_memory_kb": 192,
   "i18n": {
@@ -24,12 +24,28 @@
       "received":    { "en": "New message",     "de": "Neue Nachricht" },
       "empty_inbox": { "en": "No messages yet", "de": "Noch keine Nachrichten" },
       "receive_off": { "en": "Receiving is unavailable", "de": "Empfang nicht verfügbar" },
-      "send_failed": { "en": "Not sent",        "de": "Nicht gesendet" }
+      "send_failed": { "en": "Not sent",        "de": "Nicht gesendet" },
+      "sent":        { "en": "Delivered",       "de": "Zugestellt" },
+      "send_declined":      { "en": "Declined",                  "de": "Abgelehnt" },
+      "send_not_installed": { "en": "Mini Messenger not installed there", "de": "Dort ist Mini Messenger nicht installiert" },
+      "send_unreachable":   { "en": "Out of range or no answer", "de": "Außer Reichweite oder keine Antwort" },
+      "menu_clear":  { "en": "Clear inbox",     "de": "Postfach leeren" },
+      "hint_inbox":  { "en": "[Y] Read [3] Menu [N] Back", "de": "[Y] Lesen [3] Menü [N] Zurück" },
+      "ctx_delete":      { "en": "Delete message",   "de": "Nachricht löschen" },
+      "ctx_mark_read":   { "en": "Mark as read",     "de": "Als gelesen markieren" },
+      "ctx_mark_unread": { "en": "Mark as unread",   "de": "Als ungelesen markieren" },
+      "ctx_all_read":    { "en": "Mark all as read", "de": "Alle als gelesen markieren" },
+      "delete_confirm": { "en": "Delete this message?", "de": "Diese Nachricht löschen?" },
+      "clear_confirm":  { "en": "Delete all messages?", "de": "Alle Nachrichten löschen?" },
+      "cleared":     { "en": "Inbox cleared",   "de": "Postfach geleert" },
+      "save_failed": { "en": "Message not saved", "de": "Nachricht nicht gespeichert" },
+      "paired":      { "en": "paired",          "de": "gekoppelt" }
     }
   },
   "capabilities": {
     "ble": true,
-    "message_types": ["text/plain"]
+    "message_types": ["text/plain"],
+    "nvs_namespace": "plg_mini_messen"
   },
   "prerequisites": {}
 }

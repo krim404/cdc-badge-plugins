@@ -5,7 +5,7 @@
 
 extern crate std;
 
-use crate::{canvas, ffi, http, i18n, nvs, random, ui, Error};
+use crate::{canvas, ffi, http, i18n, msg, nvs, random, ui, Error};
 use core::cell::{Cell, RefCell};
 use core::ffi::{c_char, c_int, CStr};
 use std::string::String;
@@ -45,6 +45,28 @@ std::thread_local! {
 const STRICT_BYTE: u8 = 0x5A;
 const WEAK_BYTE: u8 = 0xA5;
 const LONG_TEXT_LEN: usize = 300;
+
+std::thread_local! {
+    /// `host_msg_sender`: the sender it writes; `None` reports HOST_ERR_NOT_FOUND.
+    static SENDER: RefCell<Option<msg::Sender>> = const { RefCell::new(None) };
+}
+
+#[no_mangle]
+extern "C" fn host_msg_sender(out: *mut ffi::MsgSenderRaw) -> c_int {
+    SENDER.with_borrow(|sender| {
+        let Some(s) = sender else {
+            return ffi::HOST_ERR_NOT_FOUND;
+        };
+        let out = unsafe { &mut *out };
+        let n = s.name.len().min(out.name.len() - 1);
+        out.name[..n].copy_from_slice(&s.name.as_bytes()[..n]);
+        out.name[n] = 0;
+        out.addr = s.addr;
+        out.addr_type = s.addr_type;
+        out.known = u8::from(s.known);
+        0
+    })
+}
 
 #[no_mangle]
 extern "C" fn host_nvs_get_blob(_key: *const c_char, buf: *mut u8, buf_size: usize) -> c_int {
@@ -419,4 +441,39 @@ fn frames_state_is_none_without_a_running_sequence() {
     assert_eq!(canvas::frames_state(), Some(0));
     FRAMES_STATE.set(15);
     assert_eq!(canvas::frames_state(), Some(15));
+}
+
+#[test]
+fn msg_sender_decodes_name_address_and_known_flag() {
+    let sent = msg::Sender {
+        name: String::from("QA-A"),
+        addr: [1, 2, 3, 4, 5, 6],
+        addr_type: 1,
+        known: true,
+    };
+    SENDER.set(Some(sent.clone()));
+    assert_eq!(msg::sender(), Ok(sent));
+
+    SENDER.set(None);
+    assert_eq!(msg::sender(), Err(Error::NotFound));
+}
+
+/// Knows `sun` (the first bitmap icon) and `glyph:03`; `bad\x01` is refused.
+#[no_mangle]
+extern "C" fn host_ui_icon_id(name: *const c_char) -> c_int {
+    match unsafe { CStr::from_ptr(name) }.to_bytes() {
+        b"sun" => c_int::from(ui::HOST_ICON_BITMAP_BASE),
+        b"glyph:03" => 3,
+        b"bad\x01" => ffi::HOST_ERR_INVALID_ARG,
+        _ => ffi::HOST_ERR_NOT_FOUND,
+    }
+}
+
+#[test]
+fn icon_id_maps_unknown_names_to_none() {
+    assert_eq!(ui::icon_id("sun"), Ok(Some(ui::HOST_ICON_BITMAP_BASE)));
+    assert_eq!(ui::icon_id("glyph:03"), Ok(Some(3)));
+    assert_eq!(ui::icon_id("nope"), Ok(None));
+    assert_eq!(ui::icon_id("bad\x01"), Err(Error::InvalidArg));
+    assert_eq!(ui::icon_id("a\0b"), Err(Error::InvalidArg));
 }

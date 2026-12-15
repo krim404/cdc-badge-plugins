@@ -1,5 +1,8 @@
 # CDC Badge Plugins
 
+**Install plugins in the browser: [krim404.github.io/cdc-badge-plugins](https://krim404.github.io/cdc-badge-plugins/)**
+(Chrome, Edge or another Chromium browser with Web Serial; connect the badge over USB).
+
 WebAssembly plugins for [CDC Badge OS](https://github.com/krim404/cdc-badge-os) - the hardware security key based on ESP32-S3 and TROPIC01.
 
 Plugins run inside a sandboxed WAMR runtime on the badge and interact with the firmware through a C-ABI host API. They are installed as `.wasm` files through the web installer or `tools/upload.py` of the firmware repo, without a firmware rebuild. On its first start, and again after the file changed, a plugin shows the permissions it requests once on the badge; <kbd>Y</kbd> confirms.
@@ -19,7 +22,7 @@ sdk/
   plugin_template_c/       Starting point for a new C plugin
 examples/                  Demo plugins kept short for learning
 plugins/                   Shipped plugins (web installer catalog, except sdk_probe)
-webflasher/                WebSerial-based plugin installer (also hosted on GitHub Pages)
+webflasher/                WebSerial-based plugin installer, hosted at https://krim404.github.io/cdc-badge-plugins/
 docs/                      Getting started, API reference, manifest schema
 tools/
   build_all.sh             Builds every plugin into dist/
@@ -50,7 +53,7 @@ firmware repo.
 | `news_feed` | `wifi`, `http`, `nvs_namespace` | Wi-Fi prerequisite handling, HTTP fetch, Atom/RSS parsing, NVS-persisted feed URL with T9 editing, reload on key press. |
 | `sci_calc` | `vfat`, `nvs_namespace` | Calculator engine with host tests, canvas long-press keys, a categorized function menu and a tape export to the vFAT folder. |
 | `canvas_demo` | (none) | Canvas primitives, bitmaps, CP437 symbols, shades, elements, host-driven tweens, sprites, z-order layers and a frame sequence, one page per Y. |
-| `mini_messenger` | `ble`, `message_types` | Sending and receiving short text to and from nearby badges through the firmware's message transfer. |
+| `mini_messenger` | `ble`, `message_types`, `nvs_namespace` | Sending and receiving short text to and from nearby badges through the firmware's message transfer. Each message shows its sender as **Name: text** (`msg::sender`), and the reading view marks a known (paired) badge. The inbox is stored in NVS and survives unload and reboot: the newest 16 messages within 12 KiB, the oldest dropped beyond either limit. A received message stays unread until it is opened with Y; the inbox marks unread messages with a filled box (◘) and read ones with an empty circle (○) and lists unread first, each group newest first, and the plugin's count bubble (`ui::set_count`, firmware 0.9.1 and newer) shows how many are unread. Key 3 in the inbox opens a menu: **Delete message** and **Clear inbox**, each after a confirmation, **Mark as read** or **Mark as unread**, and **Mark all as read**. |
 | `print_counter` | `wifi`, `http`, `background`, `nvs_namespace` | Fetching a URL, printing the response through the `thermo_print` external feature and advancing a counter in the URL after each print. |
 
 ### `plugins/` - shipped in the default catalog
@@ -64,8 +67,9 @@ examples but still framed as reference implementations. All of them except
 |--------|--------------|--------------|
 | `grove_led` | `background`, `autoload`, `prevent_sleep`, `pixel_strip`, `grove`, `nvs_namespace` | Controls a WS2812/WS2813/SK6812 strip on the Grove port. Settings menu for count, brightness, color, effect (rainbow, static, blink, breathing, random, CPU load) and speed, plus a lock-screen toggle. Loads at boot and stays in the background only while the LEDs are switched on; with the LEDs off it sends nothing on the pin. |
 | `home_assistant` | `wifi`, `http`, `rmem` (token), `nvs_namespace` | Home Assistant favorites (lights, switches, scenes, scripts, buttons, covers, climate, sensors) via the REST API, with browse, light, cover and climate editors. Token stored in secure memory. Long-lived access tokens are unpleasant to type on T9, so paste them over serial with `PASTE <token>` while the API-key input field is open on the badge. |
-| `congress` | `wifi`, `http`, `vfat`, `alarm`, `ble`, `message_types`, `rmem` (feed URLs), `nvs_namespace` | Chaos Communication Congress schedule from the hub iCal feed: start menu with My plan (favorites, hub favorites, alarms and an extra iCal feed, for example shifts), the schedule of each day opened at the current time, and Info & Sync; talk details, alarms before talks, favorite exchange with friends' badges, weather and infodesk posts. Agent commands through `PLUGIN CMD congress` (see `plugins/congress/AGENT.md`). |
+| `congress` | `wifi`, `http`, `vfat`, `alarm`, `ble`, `message_types`, `rmem` (feed URLs), `nvs_namespace` | Schedule of the 40C3 (40th Chaos Communication Congress, December 2026) from the hub iCal feed: start menu with My plan (favorites, hub favorites, alarms and an extra iCal feed, for example shifts; the count is the number of items of the day My plan opens on), the schedule of each day opened at the current time, and Info & Sync; talk details, alarms before talks (setting an alarm also makes the talk a favorite, removing the alarm keeps the favorite), favorite exchange with friends' badges, weather and infodesk posts. Agent commands through `PLUGIN CMD congress` (see `plugins/congress/AGENT.md`). |
 | `ble_scanner` | `ble`, `prevent_sleep`, `vfat` | Scans for BLE devices for 2 s every 60 s with a per-device sighting counter; leaving writes an export file and keeps the newest 20 (see `plugins/ble_scanner/EXPORT.md`). |
+| `badge_finder` | `ble`, `wifi`, `prevent_sleep`, `message_types` | Finds a nearby badge: proximity bar, warmer/colder (flame, snowflake) and a guided bearing over WiFi FTM, or over Bluetooth for any badge with its beacon on. Find me makes this badge findable for everyone (public code and name); a Bluetooth-only target can be asked to start Find me. Never shows distances, only proximity. Needs firmware 0.9.1 and newer. |
 | `matrix` | `wifi`, `http`, `prevent_sleep`, `rmem` (credentials, keys), `nvs_namespace` | Matrix chat client for text messages, also in end-to-end-encrypted rooms. Devices are not verified, so the homeserver has to be trusted (see `plugins/matrix/README.md`). |
 | `thermo_printer` | `ble`, `vcard`, `vfat`, `wifi`, `net_listen`, `background`, `autoload`, `message_types`, `provides` (`thermo_print`), `nvs_namespace` | Prints vCards, QR codes and files on BLE thermal cat printers and provides the `thermo_print` feature to other plugins. Optional TCP print server (port 9100), off until switched on in the plugin (see `plugins/thermo_printer/README.md`). |
 | `webserver` | `net_listen`, `wifi`, `vfat`, `background`, `autoload`, `nvs_namespace` | Serves the files of its vFAT folder over HTTP on port 80, off until switched on in the plugin. |

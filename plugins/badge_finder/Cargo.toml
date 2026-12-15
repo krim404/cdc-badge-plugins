@@ -1,0 +1,19 @@
+[package]
+name = "badge_finder"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+cdc-badge-plugin = { path = "../../sdk/cdc-badge-plugin", features = ["panic_handler"] }
+
+[features]
+preview = ["dep:congress", "dep:serde_json"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+congress   = { path = "../congress", features = ["preview"], optional = true }
+serde_json = { version = "1", optional = true }

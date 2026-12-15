@@ -230,6 +230,29 @@ mod tests {
     }
 
     #[test]
+    fn alarm_favorite_outlives_the_alarm_and_alarm_only_stays_in_plan() {
+        let mut m = model_fixture();
+        let b = idx(&m, "Talk B");
+        let key = m.schedule().unwrap().events[b].key;
+        let in_plan = |m: &Model| m.timeline(&d28(), OFF).unwrap().2.len();
+        assert_eq!(in_plan(&m), 1);
+        m.alarms.upsert(AlarmEntry {
+            key,
+            travel_min: 10,
+            id: 2,
+            ring: 0,
+        });
+        assert!(!m.mine(b) && m.alarm(b));
+        assert_eq!(in_plan(&m), 2);
+        assert!(m.favs.insert(key));
+        m.alarms.remove(key);
+        assert!(m.mine(b) && !m.alarm(b));
+        assert_eq!(in_plan(&m), 2);
+        m.favs.toggle(key);
+        assert_eq!(in_plan(&m), 1);
+    }
+
+    #[test]
     fn out_of_range_is_empty() {
         let m = model_fixture();
         assert!(!m.mine(999) && !m.alarm(999));

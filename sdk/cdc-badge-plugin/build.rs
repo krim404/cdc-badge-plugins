@@ -21,6 +21,9 @@ const STRUCTS: &[(&str, &str)] = &[
     ("ble_remote_char_t", "crate::ble::RemoteChar"),
     ("ui_item_t", "UiItem"),
     ("host_anim_t", "HostAnim"),
+    ("host_msg_sender_t", "MsgSenderRaw"),
+    ("host_ftm_result_t", "FtmResultRaw"),
+    ("ble_rssi_sample_t", "RssiSampleRaw"),
 ];
 
 /// Constant name prefixes whose values the SDK uses as `u8`.

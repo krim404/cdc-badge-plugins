@@ -46,6 +46,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "badge_finder"
+version = "0.1.0"
+dependencies = [
+ "cdc-badge-plugin",
+ "congress",
+ "serde_json",
+]
+
+[[package]]
 name = "base16ct"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

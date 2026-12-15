@@ -19,6 +19,7 @@ members = [
     "plugins/sdk_probe",
     "plugins/snake",
     "plugins/ble_scanner",
+    "plugins/badge_finder",
     "plugins/thermo_printer",
     "plugins/webserver",
 ]

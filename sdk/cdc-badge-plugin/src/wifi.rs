@@ -125,3 +125,105 @@ pub fn scan_results(max: usize) -> Result<Vec<ScanResult>> {
         .collect();
     Ok(out)
 }
+
+/// \brief A hold on the WiFi radio without a network join; released when
+///        the guard is dropped.
+#[must_use = "dropping the guard releases the hold"]
+pub struct RadioHold(());
+
+impl RadioHold {
+    /// \brief Switch the radio on in station mode, if it is off, and keep it
+    ///        on until the guard is dropped. A connection that is up stays.
+    pub fn request() -> Result<Self> {
+        check(unsafe { ffi::host_wifi_request_radio() })?;
+        Ok(Self(()))
+    }
+}
+
+impl Drop for RadioHold {
+    fn drop(&mut self) {
+        crate::log::if_err("wifi", release());
+    }
+}
+
+/// \brief Start an asynchronous scan of one channel (1..14), or of all
+///        channels for 0. Read the results with [`scan_results`].
+pub fn start_scan_channel(channel: u8) -> Result<()> {
+    check(unsafe { ffi::host_wifi_start_scan_channel(channel) })
+}
+
+/// \brief State of the last FTM session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FtmStatus {
+    /// No session started.
+    Idle,
+    /// The session runs.
+    Pending,
+    /// The responder answered with valid measurements.
+    Ok,
+    /// No response, rejected or no valid measurement.
+    Failed,
+}
+
+/// \brief Outcome of the last FTM session.
+#[derive(Debug, Clone, Copy)]
+pub struct FtmResult {
+    pub status: FtmStatus,
+    /// Mean RSSI of the measurement frames in dBm.
+    pub rssi: i8,
+    /// Measurement frames received.
+    pub frames: u8,
+    /// Estimated one-way distance in cm; body shadowing and multipath make
+    /// it read long, never short.
+    pub dist_cm: u32,
+}
+
+/// \brief Start one FTM session against a responder; returns at once.
+///        Needs the radio on ([`RadioHold`]); poll [`ftm_result`].
+/// \param frames Measurement frames: 0 (default), 16, 24, 32 or 64.
+pub fn ftm_start(bssid: &[u8; 6], channel: u8, frames: u8) -> Result<()> {
+    check(unsafe { ffi::host_wifi_ftm_start(bssid.as_ptr(), channel, frames) })
+}
+
+/// \brief Read the outcome of the last FTM session.
+pub fn ftm_result() -> Result<FtmResult> {
+    let mut raw = ffi::FtmResultRaw { status: 0, rssi: 0, frames: 0, reserved: 0, dist_cm: 0 };
+    check(unsafe { ffi::host_wifi_ftm_result(&mut raw) })?;
+    let status = match core::ffi::c_int::from(raw.status) {
+        ffi::HOST_FTM_IDLE => FtmStatus::Idle,
+        ffi::HOST_FTM_PENDING => FtmStatus::Pending,
+        ffi::HOST_FTM_OK => FtmStatus::Ok,
+        _ => FtmStatus::Failed,
+    };
+    Ok(FtmResult { status, rssi: raw.rssi, frames: raw.frames, dist_cm: raw.dist_cm })
+}
+
+/// \brief The FTM responder soft-AP of this plugin; stopped when dropped.
+#[must_use = "dropping the guard stops the responder"]
+pub struct FtmResponder {
+    /// BSSID of the soft-AP, new for every start.
+    pub bssid: [u8; 6],
+    /// Primary channel of the soft-AP.
+    pub channel: u8,
+}
+
+impl FtmResponder {
+    /// \brief Start a soft-AP with the visible `ssid` (1..32 bytes) that
+    ///        answers FTM requests. Needs the radio on ([`RadioHold`]).
+    /// \return `Err(Error::Busy)` if a responder already runs.
+    pub fn start(ssid: &str) -> Result<Self> {
+        let ssid = crate::cstring(ssid)?;
+        let mut bssid = [0u8; 6];
+        let mut channel = 0u8;
+        check(unsafe {
+            ffi::host_wifi_ftm_responder_start(ssid.as_ptr(), bssid.as_mut_ptr(), &mut channel)
+        })?;
+        Ok(Self { bssid, channel })
+    }
+}
+
+impl Drop for FtmResponder {
+    fn drop(&mut self) {
+        crate::log::if_err("wifi", check(unsafe { ffi::host_wifi_ftm_responder_stop() }));
+    }
+}

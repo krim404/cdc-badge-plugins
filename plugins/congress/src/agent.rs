@@ -251,6 +251,9 @@ mod host {
                 model.alarms = book;
                 r?;
                 save(NVS_ALARMS, &model.alarms.to_blob())?;
+                if model.favs.insert(event_key(&uid, "", 0)) {
+                    save(NVS_FAVS, &model.favs.to_blob())?;
+                }
             }
         }
         Ok(alloc::vec![String::from(REPLY_OK)])
@@ -266,7 +269,10 @@ mod host {
             })
         })?;
         let mut model = Model::default();
-        if matches!(c, AgentCmd::List(_) | AgentCmd::Fav(_) | AgentCmd::Unfav(_)) {
+        if matches!(
+            c,
+            AgentCmd::List(_) | AgentCmd::Fav(_) | AgentCmd::Unfav(_) | AgentCmd::Alarm(..)
+        ) {
             model.favs = load_blob(NVS_FAVS, favs::BLOB_MAX, FavSet::from_blob)?;
         }
         if matches!(
