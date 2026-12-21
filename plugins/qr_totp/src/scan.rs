@@ -149,14 +149,14 @@ fn classify_uri(scan: &[u8]) -> Scan {
 }
 
 /// The query parameter names of an otpauth URI, to say which field a rejected
-/// URI has without showing any value.
+/// URI has without showing any value. A parameter without `=` shows as `-`.
 pub fn param_names(uri: &str) -> String {
     let mut out = String::new();
     for kv in uri.split(['?', '&']).skip(1) {
         if !out.is_empty() {
             out.push(',');
         }
-        out.push_str(kv.split('=').next().unwrap_or(""));
+        out.push_str(kv.split_once('=').map_or("-", |(k, _)| k));
     }
     out
 }
@@ -271,6 +271,14 @@ mod tests {
     #[test]
     fn param_names_hide_values() {
         assert_eq!(param_names(URI), "secret,issuer");
+    }
+
+    #[test]
+    fn param_without_equals_hidden() {
+        assert_eq!(
+            param_names("otpauth://totp/x?JBSWY3DPEHPK3PXP&issuer=Test"),
+            "-,issuer"
+        );
     }
 
     #[test]

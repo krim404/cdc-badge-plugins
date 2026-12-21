@@ -36,6 +36,11 @@ why it was not added: declined, PIN blocked, or "Exists already or failed"
 (an account with the same issuer and name is stored already). After an add
 that did not go through, the firmware refuses the next one for 10 s.
 
+In continuous mode the scanner reads a code again and again while it stays
+in front of it. The plugin ignores the account it handled last until the
+scanner has not seen it for 5 s, so take the code away before scanning it
+again.
+
 Not imported, with a message instead:
 
 - `otpauth://hotp/` codes: the badge stores TOTP only.
@@ -60,9 +65,9 @@ Not imported, with a message instead:
   when the plugin is started first, and asks for Y and the badge PIN at
   every single add. The plugin can add TOTP accounts only; it never sees a
   stored secret or a generated code.
-- The receive buffer and every copy of the URI are overwritten after each
-  scan. Diagnostics never show the secret: rejected URIs show their
-  parameter names only.
+- The plugin overwrites its receive buffer and its own copies of the URI
+  and the secret after each scan. Diagnostics never show the secret:
+  rejected URIs show their parameter names only.
 - The scanner itself keeps nothing, but anyone who can photograph the QR
   code has the secret, as with any phone import.
 

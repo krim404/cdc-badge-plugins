@@ -2,13 +2,14 @@
 //! \brief Badge side of the QR TOTP import: UART, view and the key_access
 //!        consent flow. Built for the badge only.
 
+use crate::repeat::RepeatGuard;
 use crate::scan::{self, wipe, wipe_string, Scan};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use cdc_badge_plugin::key_access::{self, Outcome, TotpEntry};
 use cdc_badge_plugin::{
-    gpio, i18n::tr_key, i18n::tr_meta, log, plugin_main, uart, ui, Error, PluginCell,
+    gpio, i18n::tr_key, i18n::tr_meta, log, plugin_main, time, uart, ui, Error, PluginCell,
 };
 
 plugin_main!();
@@ -21,7 +22,6 @@ const BAUD: u32 = 9600;
 
 const ACTION_RX: u32 = 1;
 const ACTION_TOTP: u32 = 2;
-const ACTION_LIST: u32 = 3;
 
 /// Longest scan kept; otpauth URIs are far shorter.
 const MAX_SCAN: usize = 640;
@@ -37,6 +37,7 @@ struct State {
     overflow: bool,
     uart_open: bool,
     pending: bool,
+    repeat: RepeatGuard,
     status: &'static str,
     detail: String,
     view_pushed: bool,
@@ -49,6 +50,7 @@ static STATE: PluginCell<State> = PluginCell::new(State {
     overflow: false,
     uart_open: false,
     pending: false,
+    repeat: RepeatGuard::new(),
     status: "",
     detail: String::new(),
     view_pushed: false,
@@ -61,7 +63,6 @@ fn render() {
     };
     let rx_line = format!("{}: {}", tr_key("rx"), rx_total);
     let mut list = ui::ListBuilder::new(tr_meta("name"))
-        .on_select(ACTION_LIST)
         .item(status, 0, ui::UI_ICON_INFO)
         .item(rx_line.as_str(), 1, ui::UI_ICON_BULLET);
     if !detail.is_empty() {
@@ -198,11 +199,21 @@ fn handle_scan(raw: &[u8]) {
     } else {
         format!("{}: {}", entry.issuer, entry.name)
     };
+    let now = time::uptime_ms();
+    if STATE.borrow_mut().repeat.is_repeat(&label, now) {
+        // The code handled last is still in front of the scanner.
+        wipe_string(&mut entry.secret);
+        return;
+    }
     let rc = key_access::totp_add(&entry, ACTION_TOTP);
     wipe_string(&mut entry.secret);
     match rc {
         Ok(()) => {
-            STATE.borrow_mut().pending = true;
+            {
+                let mut st = STATE.borrow_mut();
+                st.pending = true;
+                st.repeat.arm(&label, now);
+            }
             set_status(tr_key("confirm"), label);
         }
         Err(Error::Busy) => set_status(tr_key("busy"), label),
@@ -232,6 +243,7 @@ pub extern "C" fn plugin_on_enter() -> i32 {
         let mut st = STATE.borrow_mut();
         st.view_pushed = false;
         st.pending = false;
+        st.repeat.clear();
         st.rx_total = 0;
         st.detail = String::new();
     }
@@ -270,7 +282,7 @@ pub extern "C" fn plugin_on_action(action_id: u32, _idx: u32, user_data: u32) ->
     match action_id {
         ACTION_RX => {
             let before = STATE.borrow().rx_total;
-            drain(cdc_badge_plugin::time::uptime_ms());
+            drain(time::uptime_ms());
             let after = STATE.borrow().rx_total;
             // Refresh the byte counter only now and then: e-paper redraws are slow.
             if before == 0 && after > 0 {
@@ -278,7 +290,11 @@ pub extern "C" fn plugin_on_action(action_id: u32, _idx: u32, user_data: u32) ->
             }
         }
         ACTION_TOTP => {
-            STATE.borrow_mut().pending = false;
+            {
+                let mut st = STATE.borrow_mut();
+                st.pending = false;
+                st.repeat.touch(time::uptime_ms());
+            }
             let label = core::mem::take(&mut STATE.borrow_mut().detail);
             let status = match Outcome::from_status(user_data) {
                 Some(Outcome::Done) => tr_key("added"),
