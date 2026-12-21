@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "translations": {
+    "de": {
+      "meta.name": "QR-TOTP-Import",
+      "meta.description": "Legt TOTP-Accounts aus otpauth://-QR-Codes im 2FA-Speicher an, gelesen von einem GM60-Scanner an den Grove-Pins (GV0/GV1).",
+      "ready": "TOTP-QR-Code scannen",
+      "rx": "Bytes empfangen",
+      "no_uart": "Scanner-Port belegt oder fehlt",
+      "not_otp": "Kein otpauth-QR-Code",
+      "migration": "Export-QR nicht unterstützt",
+      "hotp": "HOTP wird nicht unterstützt",
+      "invalid": "Ungültige otpauth-Daten",
+      "too_long": "Scan zu lang",
+      "confirm": "Am Badge bestätigen",
+      "busy": "Beschäftigt, nochmal scannen",
+      "cooldown": "10 s warten, dann nochmal",
+      "added": "Account angelegt",
+      "declined": "Nicht angelegt",
+      "failed": "Existiert schon oder Fehler",
+      "pin_blocked": "PIN gesperrt",
+      "encoding": "Zeichensatz-Fehler (Umlaute?)"
+    }
+  }
+}
