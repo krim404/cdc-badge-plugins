@@ -71,6 +71,8 @@ examples but still framed as reference implementations. All of them except
 | `ble_scanner` | `ble`, `prevent_sleep`, `vfat` | Scans for BLE devices for 2 s every 60 s with a per-device sighting counter; leaving writes an export file and keeps the newest 20 (see `plugins/ble_scanner/EXPORT.md`). |
 | `badge_finder` | `ble`, `wifi`, `prevent_sleep`, `message_types` | Finds a nearby badge: proximity bar, warmer/colder (flame, snowflake) and a guided bearing over WiFi FTM, or over Bluetooth for any badge with its beacon on. Find me makes this badge findable for everyone (public code and name); a Bluetooth-only target can be asked to start Find me. Never shows distances, only proximity. Needs firmware 0.9.1 and newer. |
 | `matrix` | `wifi`, `http`, `prevent_sleep`, `rmem` (credentials, keys), `nvs_namespace` | Matrix chat client for text messages, also in end-to-end-encrypted rooms. Devices are not verified, so the homeserver has to be trusted (see `plugins/matrix/README.md`). |
+| `ssh` | `wifi`, `socket`, `key_access`, `background`, `nvs_namespace` | Demonstration only: SSH client with saved profiles, login by password or with a key the badge already has (OpenPGP AUT, FIDO2 `ssh:` credential), and a host key check on first connect. Using it defeats two-factor authentication; an emergency fallback for non-critical systems only (see `plugins/ssh/README.md`). Line terminal: type a line by T9, special keys on the keypad. Serial-to-SSH gateway through `PLUGIN CMD ssh` and `tools/ssh_gateway.py`. Needs firmware 0.9.2 and newer. |
+| `llm_chat` | `wifi`, `http`, `vfat`, `rmem` (API key), `nvs_namespace` | Chat with an OpenAI-compatible endpoint (OpenAI, Ollama, LM Studio, ...): several chats with history sent along, model list from the server, system prompt, max tokens, temperature, regenerate, edit the last question, answers in the Markdown viewer. Commands through `PLUGIN CMD llm_chat` (see `plugins/llm_chat/AGENT.md`). No streaming; a request ends after 60 s (see `plugins/llm_chat/README.md`). |
 | `thermo_printer` | `ble`, `vcard`, `vfat`, `wifi`, `net_listen`, `background`, `autoload`, `message_types`, `provides` (`thermo_print`), `nvs_namespace` | Prints vCards, QR codes and files on BLE thermal cat printers and provides the `thermo_print` feature to other plugins. Optional TCP print server (port 9100), off until switched on in the plugin (see `plugins/thermo_printer/README.md`). |
 | `webserver` | `net_listen`, `wifi`, `vfat`, `background`, `autoload`, `nvs_namespace` | Serves the files of its vFAT folder over HTTP on port 80, off until switched on in the plugin. |
 | `name_badge` | `prevent_sleep`, `nvs_namespace` | Animated name tag: one line of text with eight rotating e-paper effects. |
@@ -139,59 +141,72 @@ package on crates.io.
 | Crate | Version | License | Used by |
 |---|---|---|---|
 | `aead` | 0.6.1 | MIT OR Apache-2.0 | matrix |
-| `aes` | 0.9.4 | MIT OR Apache-2.0 | matrix |
+| `aes` | 0.9.4 | MIT OR Apache-2.0 | matrix, ssh |
 | `arrayvec` | 0.7.9 | MIT OR Apache-2.0 | matrix |
+| `ascii` | 1.1.0 | Apache-2.0 OR MIT | ssh |
 | `base16ct` | 1.0.0 | Apache-2.0 OR MIT | matrix |
 | `base64` | 0.23.1 | MIT OR Apache-2.0 | matrix |
 | `base64ct` | 1.8.3 | Apache-2.0 OR MIT | matrix |
-| `block-buffer` | 0.12.2 | MIT OR Apache-2.0 | matrix |
+| `block-buffer` | 0.12.2 | MIT OR Apache-2.0 | matrix, ssh |
 | `block-padding` | 0.4.2 | MIT OR Apache-2.0 | matrix |
+| `byteorder` | 1.5.1 | Unlicense OR MIT | ssh |
 | `bytes` | 1.12.2 | MIT | matrix |
 | `cbc` | 0.2.1 | MIT OR Apache-2.0 | matrix |
 | `cfg-if` | 1.0.5 | MIT OR Apache-2.0 | all plugins (SDK allocator), matrix |
+| `chacha20` | 0.9.1 | Apache-2.0 OR MIT | ssh |
 | `chacha20` | 0.10.2 | MIT OR Apache-2.0 | matrix |
 | `chacha20poly1305` | 0.11.0 | Apache-2.0 OR MIT | matrix |
-| `cipher` | 0.5.2 | MIT OR Apache-2.0 | matrix |
-| `cmov` | 0.5.4 | Apache-2.0 OR MIT | matrix |
+| `cipher` | 0.4.4 | MIT OR Apache-2.0 | ssh |
+| `cipher` | 0.5.2 | MIT OR Apache-2.0 | matrix, ssh |
+| `cmov` | 0.5.4 | Apache-2.0 OR MIT | matrix, ssh |
 | `const-oid` | 0.10.3 | Apache-2.0 OR MIT | matrix |
-| `cpubits` | 0.1.1 | MIT OR Apache-2.0 | matrix |
-| `crypto-common` | 0.2.2 | MIT OR Apache-2.0 | matrix |
-| `ctr` | 0.10.1 | MIT OR Apache-2.0 | matrix |
-| `ctutils` | 0.4.9 | Apache-2.0 OR MIT | matrix |
-| `curve25519-dalek` | 5.1.0 | BSD-3-Clause | matrix |
-| `digest` | 0.11.3 | MIT OR Apache-2.0 | matrix |
+| `cpubits` | 0.1.1 | MIT OR Apache-2.0 | matrix, ssh |
+| `crypto-common` | 0.1.7 | MIT OR Apache-2.0 | ssh |
+| `crypto-common` | 0.2.2 | MIT OR Apache-2.0 | matrix, ssh |
+| `ctr` | 0.10.1 | MIT OR Apache-2.0 | matrix, ssh |
+| `ctutils` | 0.4.9 | Apache-2.0 OR MIT | matrix, ssh |
+| `curve25519-dalek` | 5.1.0 | BSD-3-Clause | matrix, ssh |
+| `digest` | 0.11.3 | MIT OR Apache-2.0 | matrix, ssh |
 | `dlmalloc` | 0.2.14 | MIT OR Apache-2.0 | all plugins (SDK allocator) |
-| `ed25519` | 3.0.0 | Apache-2.0 OR MIT | matrix |
-| `ed25519-dalek` | 3.0.0 | BSD-3-Clause | matrix |
-| `getrandom` | 0.4.4 | MIT OR Apache-2.0 | matrix |
+| `ed25519` | 3.0.0 | Apache-2.0 OR MIT | matrix, ssh |
+| `ed25519-dalek` | 3.0.0 | BSD-3-Clause | matrix, ssh |
+| `generic-array` | 0.14.7 | MIT | ssh |
+| `getrandom` | 0.4.4 | MIT OR Apache-2.0 | matrix, ssh |
+| `hash32` | 0.3.1 | MIT OR Apache-2.0 | ssh |
+| `heapless` | 0.9.4 | MIT OR Apache-2.0 | ssh |
 | `hkdf` | 0.13.0 | MIT OR Apache-2.0 | matrix |
-| `hmac` | 0.13.0 | MIT OR Apache-2.0 | matrix |
+| `hmac` | 0.13.0 | MIT OR Apache-2.0 | matrix, ssh |
 | `hpke` | 0.15.2 | MIT OR Apache-2.0 | matrix |
-| `hybrid-array` | 0.4.16 | MIT OR Apache-2.0 | matrix |
-| `inout` | 0.2.6 | MIT OR Apache-2.0 | matrix |
-| `itoa` | 1.0.19 | MIT OR Apache-2.0 | congress, home_assistant, matrix |
+| `hybrid-array` | 0.4.16 | MIT OR Apache-2.0 | matrix, ssh |
+| `inout` | 0.1.4 | MIT OR Apache-2.0 | ssh |
+| `inout` | 0.2.6 | MIT OR Apache-2.0 | matrix, ssh |
+| `itoa` | 1.0.19 | MIT OR Apache-2.0 | congress, home_assistant, llm_chat, matrix |
 | `libm` | 0.2.16 | MIT | sci_calc |
+| `log` | 0.4.35 | MIT OR Apache-2.0 | ssh |
 | `matrix-pickle` | 0.2.3 | Apache-2.0 | matrix |
-| `memchr` | 2.8.4 | Unlicense OR MIT | congress, home_assistant, matrix |
-| `poly1305` | 0.9.1 | Apache-2.0 OR MIT | matrix |
+| `memchr` | 2.8.4 | Unlicense OR MIT | congress, home_assistant, llm_chat, matrix |
+| `poly1305` | 0.9.1 | Apache-2.0 OR MIT | matrix, ssh |
 | `prost` | 0.14.6 | Apache-2.0 | matrix |
 | `rand` | 0.10.5 | MIT OR Apache-2.0 | matrix |
-| `rand_core` | 0.10.1 | MIT OR Apache-2.0 | matrix |
-| `serde` | 1.0.230 | MIT OR Apache-2.0 | congress, home_assistant, matrix |
+| `rand_core` | 0.10.1 | MIT OR Apache-2.0 | matrix, ssh |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | congress, home_assistant, llm_chat, matrix |
 | `serde_bytes` | 0.11.19 | MIT OR Apache-2.0 | matrix |
-| `serde_core` | 1.0.230 | MIT OR Apache-2.0 | congress, home_assistant, matrix |
-| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | congress, home_assistant, matrix |
+| `serde_core` | 1.0.230 | MIT OR Apache-2.0 | congress, home_assistant, llm_chat, matrix |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | congress, home_assistant, llm_chat, matrix |
 | `serdect` | 0.4.3 | Apache-2.0 OR MIT | matrix |
-| `sha2` | 0.11.3 | MIT OR Apache-2.0 | matrix |
-| `signature` | 3.0.0 | Apache-2.0 OR MIT | matrix |
-| `subtle` | 2.6.1 | BSD-3-Clause | matrix |
+| `sha2` | 0.11.3 | MIT OR Apache-2.0 | matrix, ssh |
+| `signature` | 3.0.0 | Apache-2.0 OR MIT | matrix, ssh |
+| `snafu` | 0.9.2 | MIT OR Apache-2.0 | ssh |
+| `stable_deref_trait` | 1.2.1 | MIT OR Apache-2.0 | ssh |
+| `subtle` | 2.6.1 | BSD-3-Clause | matrix, ssh |
+| `sunset` | 0.6.0 | 0BSD | ssh |
 | `thiserror` | 2.0.21 | MIT OR Apache-2.0 | matrix |
-| `typenum` | 1.20.1 | MIT OR Apache-2.0 | matrix |
-| `universal-hash` | 0.6.1 | MIT OR Apache-2.0 | matrix |
+| `typenum` | 1.20.1 | MIT OR Apache-2.0 | matrix, ssh |
+| `universal-hash` | 0.6.1 | MIT OR Apache-2.0 | matrix, ssh |
 | `vodozemac` | 0.12.0 | Apache-2.0 | matrix |
-| `x25519-dalek` | 3.0.0 | BSD-3-Clause | matrix |
-| `zeroize` | 1.9.2 | Apache-2.0 OR MIT | matrix |
-| `zmij` | 1.0.23 | MIT | congress, home_assistant, matrix |
+| `x25519-dalek` | 3.0.0 | BSD-3-Clause | matrix, ssh |
+| `zeroize` | 1.9.2 | Apache-2.0 OR MIT | matrix, ssh |
+| `zmij` | 1.0.23 | MIT | congress, home_assistant, llm_chat, matrix |
 
 The firmware and the web flasher of CDC Badge OS list their own third-party code on the
 [Third-party licenses](https://krim404.github.io/cdc-badge-os/dev/third-party-licenses/) page.

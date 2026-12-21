@@ -1,0 +1,323 @@
+--- a/src/sshnames.rs
++++ b/src/sshnames.rs
+@@ -34,6 +34,10 @@
+ pub const SSH_NAME_RSA: &str = "ssh-rsa";
+ /// [RFC5656](https://tools.ietf.org/html/rfc5656).
+ pub const SSH_NAME_ECDSA256: &str = "ecdsa-sha2-nistp256";
++/// OpenSSH [PROTOCOL.u2f](https://cvsweb.openbsd.org/checkout/src/usr.bin/ssh/PROTOCOL.u2f?rev=HEAD)
++pub const SSH_NAME_SK_ED25519: &str = "sk-ssh-ed25519@openssh.com";
++/// OpenSSH [PROTOCOL.u2f](https://cvsweb.openbsd.org/checkout/src/usr.bin/ssh/PROTOCOL.u2f?rev=HEAD)
++pub const SSH_NAME_SK_ECDSA256: &str = "sk-ecdsa-sha2-nistp256@openssh.com";
+ 
+ /// [RFC4344](https://tools.ietf.org/html/rfc4344)
+ pub const SSH_NAME_AES256_CTR: &str = "aes256-ctr";
+--- a/src/packets.rs
++++ b/src/packets.rs
+@@ -335,6 +335,12 @@
+     #[cfg(feature = "ecdsa256")]
+     #[sshwire(variant = SSH_NAME_ECDSA256)]
+     ECDSA256(ECDSAPubKey<p256::NistP256>),
++
++    #[sshwire(variant = SSH_NAME_SK_ED25519)]
++    SkEd25519(SkEd25519PubKey<'a>),
++
++    #[sshwire(variant = SSH_NAME_SK_ECDSA256)]
++    SkECDSA256(SkECDSA256PubKey<'a>),
+ 
+     #[sshwire(unknown)]
+     Unknown(Unknown<'a>),
+@@ -349,6 +355,8 @@
+             PubKey::RSA(_) => Ok(SSH_NAME_RSA),
+             #[cfg(feature = "ecdsa256")]
+             PubKey::ECDSA256(_) => Ok(SSH_NAME_ECDSA256),
++            PubKey::SkEd25519(_) => Ok(SSH_NAME_SK_ED25519),
++            PubKey::SkECDSA256(_) => Ok(SSH_NAME_SK_ECDSA256),
+             PubKey::Unknown(u) => Err(u),
+         }
+     }
+@@ -408,6 +416,10 @@
+                 Ok(k.into())
+             }
+ 
++            PubKey::SkEd25519(_) | PubKey::SkECDSA256(_) => {
++                Err(Error::msg("Unsupported OpenSSH key"))
++            }
++
+             PubKey::Unknown(u) => {
+                 trace!("unsupported {u}");
+                 Err(Error::msg("Unsupported OpenSSH key"))
+@@ -422,6 +434,23 @@
+     pub key: Blob<[u8; 32]>,
+ }
+ 
++/// Security key Ed25519 public key (OpenSSH PROTOCOL.u2f).
++#[derive(Debug, Clone, PartialEq, SSHEncode, SSHDecode)]
++#[cfg_attr(feature = "arbitrary", derive(Arbitrary))]
++pub struct SkEd25519PubKey<'a> {
++    pub key: BinString<'a>,
++    pub application: &'a str,
++}
++
++/// Security key ECDSA public key (OpenSSH PROTOCOL.u2f), the point SEC1 encoded.
++#[derive(Debug, Clone, PartialEq, SSHEncode, SSHDecode)]
++#[cfg_attr(feature = "arbitrary", derive(Arbitrary))]
++pub struct SkECDSA256PubKey<'a> {
++    pub curve: &'a str,
++    pub point: BinString<'a>,
++    pub application: &'a str,
++}
++
+ #[cfg(feature = "rsa")]
+ #[derive(Clone, PartialEq)]
+ pub struct RSAPubKey {
+@@ -559,6 +588,12 @@
+     #[sshwire(variant = SSH_NAME_ECDSA256)]
+     ECDSA256(Blob<ECDSASig<'a>>),
+ 
++    #[sshwire(variant = SSH_NAME_SK_ED25519)]
++    SkEd25519(SkSig<'a>),
++
++    #[sshwire(variant = SSH_NAME_SK_ECDSA256)]
++    SkECDSA256(SkSig<'a>),
++
+     #[sshwire(unknown)]
+     Unknown(Unknown<'a>),
+ }
+@@ -572,6 +607,8 @@
+             Signature::RSA(_) => Ok(SSH_NAME_RSA_SHA256),
+             #[cfg(feature = "ecdsa256")]
+             Signature::ECDSA256(_) => Ok(SSH_NAME_ECDSA256),
++            Signature::SkEd25519(_) => Ok(SSH_NAME_SK_ED25519),
++            Signature::SkECDSA256(_) => Ok(SSH_NAME_SK_ECDSA256),
+             Signature::Unknown(u) => Err(u),
+         }
+     }
+@@ -589,6 +626,8 @@
+             PubKey::RSA(_) => Ok(SSH_NAME_RSA_SHA256),
+             #[cfg(feature = "ecdsa256")]
+             PubKey::ECDSA256(_) => Ok(SSH_NAME_ECDSA256),
++            PubKey::SkEd25519(_) => Ok(SSH_NAME_SK_ED25519),
++            PubKey::SkECDSA256(_) => Ok(SSH_NAME_SK_ECDSA256),
+             PubKey::Unknown(u) => {
+                 warn!("Unknown key type \"{}\"", u);
+                 Err(Error::UnknownMethod { kind: "key" })
+@@ -603,6 +642,10 @@
+             Signature::RSA(_) => Ok(SigType::RSA),
+             #[cfg(feature = "ecdsa256")]
+             Signature::ECDSA256(_) => Ok(SigType::ECDSA256),
++            // Security key signatures are only created, never verified.
++            Signature::SkEd25519(_) | Signature::SkECDSA256(_) => {
++                Err(Error::UnknownMethod { kind: "signature" })
++            }
+             Signature::Unknown(u) => {
+                 warn!("Unknown signature type \"{}\"", u);
+                 Err(Error::UnknownMethod { kind: "signature" })
+@@ -626,6 +669,8 @@
+                 r: sshwire::Mpint::new(r),
+                 s: sshwire::Mpint::new(s),
+             })),
++            OwnedSig::SkEd25519(s) => Signature::SkEd25519(s.into()),
++            OwnedSig::SkECDSA256(s) => Signature::SkECDSA256(s.into()),
+         }
+     }
+ }
+@@ -636,6 +681,16 @@
+     pub sig: BinString<'a>,
+ }
+ 
++/// Security key signature (OpenSSH PROTOCOL.u2f): the inner signature (Ed25519
++/// bytes, or the ECDSA `mpint r, mpint s` pair), flags and counter.
++#[derive(Debug, SSHEncode, SSHDecode, Clone)]
++#[cfg_attr(feature = "arbitrary", derive(Arbitrary))]
++pub struct SkSig<'a> {
++    pub sig: BinString<'a>,
++    pub flags: u8,
++    pub counter: u32,
++}
++
+ #[cfg(feature = "rsa")]
+ #[derive(Debug, SSHEncode, SSHDecode, Clone)]
+ #[cfg_attr(feature = "arbitrary", derive(Arbitrary))]
+--- a/src/sign.rs
++++ b/src/sign.rs
+@@ -13,7 +13,8 @@
+ use zeroize::ZeroizeOnDrop;
+ 
+ use crate::*;
+-use packets::{Ed25519PubKey, Ed25519Sig, PubKey, Signature};
++use packets::{Ed25519PubKey, Ed25519Sig, PubKey, Signature, SkSig};
++use packets::{SkECDSA256PubKey, SkEd25519PubKey};
+ use sshnames::*;
+ use sshwire::{BinString, Blob, SSHDecode, SSHEncode, WireError, WireResult};
+ 
+@@ -102,6 +103,7 @@
+             Signature::Ed25519(e) => e.sig.0,
+             #[cfg(feature = "rsa")]
+             Signature::RSA(e) => e.sig.0,
++            Signature::SkEd25519(e) | Signature::SkECDSA256(e) => e.sig.0,
+             Signature::Unknown(_) => panic!(),
+         };
+ 
+@@ -275,8 +277,34 @@
+         r: [u8; 32],
+         s: [u8; 32],
+     },
++    SkEd25519(OwnedSkSig),
++    SkECDSA256(OwnedSkSig),
++}
++
++/// Longest inner security key signature: the ECDSA P-256 `mpint r, mpint s`.
++pub const MAX_SK_SIG: usize = 2 * (4 + 33);
++
++/// A security key signature as [`SkSig`] carries it.
++pub struct OwnedSkSig {
++    pub sig: heapless::Vec<u8, MAX_SK_SIG>,
++    pub flags: u8,
++    pub counter: u32,
++}
++
++impl TryFrom<&SkSig<'_>> for OwnedSkSig {
++    type Error = Error;
++    fn try_from(s: &SkSig) -> Result<Self> {
++        let sig = heapless::Vec::from_slice(s.sig.0).map_err(|_| Error::BadSig)?;
++        Ok(OwnedSkSig { sig, flags: s.flags, counter: s.counter })
++    }
+ }
+ 
++impl<'a> From<&'a OwnedSkSig> for SkSig<'a> {
++    fn from(s: &'a OwnedSkSig) -> Self {
++        SkSig { sig: BinString(&s.sig), flags: s.flags, counter: s.counter }
++    }
++}
++
+ #[cfg(feature = "rsa")]
+ impl From<rsa::pkcs1v15::Signature> for OwnedSig {
+     fn from(s: rsa::pkcs1v15::Signature) -> Self {
+@@ -309,6 +337,8 @@
+                 })?;
+                 Ok(OwnedSig::ECDSA256 { r, s })
+             }
++            Signature::SkEd25519(s) => Ok(OwnedSig::SkEd25519((&s).try_into()?)),
++            Signature::SkECDSA256(s) => Ok(OwnedSig::SkECDSA256((&s).try_into()?)),
+             Signature::Unknown(u) => {
+                 debug!("Unknown {u} signature");
+                 Err(Error::UnknownMethod { kind: "signature" })
+@@ -353,8 +383,37 @@
+     #[cfg(feature = "ecdsa256")]
+     #[zeroize(skip)]
+     AgentECDSA256(ecdsa::VerifyingKey<p256::NistP256>),
++
++    #[zeroize(skip)]
++    AgentSkEd25519(AgentSkKey),
++
++    #[zeroize(skip)]
++    AgentSkECDSA256(AgentSkKey),
+ }
+ 
++/// Longest security key application (FIDO2 rpId) an agent key holds.
++pub const MAX_SK_APPLICATION: usize = 64;
++/// Ed25519 key or SEC1 uncompressed P-256 point.
++const MAX_SK_KEY: usize = 65;
++const SK_ED25519_KEY_LEN: usize = 32;
++const SK_ECDSA256_CURVE: &str = "nistp256";
++
++/// Public part of a security key whose signatures come from an agent.
++#[derive(Clone, PartialEq, Eq)]
++pub struct AgentSkKey {
++    key: heapless::Vec<u8, MAX_SK_KEY>,
++    application: heapless::String<MAX_SK_APPLICATION>,
++}
++
++impl AgentSkKey {
++    fn new(key: &[u8], application: &str) -> Result<Self> {
++        Ok(AgentSkKey {
++            key: heapless::Vec::from_slice(key).map_err(|_| Error::BadKey)?,
++            application: application.try_into().map_err(|_| Error::BadKey)?,
++        })
++    }
++}
++
+ impl SignKey {
+     pub fn generate(ty: KeyType, bits: Option<usize>) -> Result<Self> {
+         match ty {
+@@ -416,6 +475,17 @@
+ 
+             #[cfg(feature = "ecdsa256")]
+             SignKey::AgentECDSA256(pk) => PubKey::ECDSA256(ECDSAPubKey { key: *pk }),
++
++            SignKey::AgentSkEd25519(k) => PubKey::SkEd25519(SkEd25519PubKey {
++                key: BinString(&k.key),
++                application: &k.application,
++            }),
++
++            SignKey::AgentSkECDSA256(k) => PubKey::SkECDSA256(SkECDSA256PubKey {
++                curve: SK_ECDSA256_CURVE,
++                point: BinString(&k.key),
++                application: &k.application,
++            }),
+         }
+     }
+ 
+@@ -440,6 +510,16 @@
+             #[cfg(feature = "ecdsa256")]
+             PubKey::ECDSA256(k) => Ok(Self::AgentECDSA256(k.key)),
+ 
++            PubKey::SkEd25519(k) if k.key.0.len() == SK_ED25519_KEY_LEN => {
++                Ok(Self::AgentSkEd25519(AgentSkKey::new(k.key.0, k.application)?))
++            }
++            PubKey::SkECDSA256(k)
++                if k.curve == SK_ECDSA256_CURVE && k.point.0.len() == MAX_SK_KEY =>
++            {
++                Ok(Self::AgentSkECDSA256(AgentSkKey::new(k.point.0, k.application)?))
++            }
++            PubKey::SkEd25519(_) | PubKey::SkECDSA256(_) => Err(Error::BadKey),
++
+             PubKey::Unknown(_) => Err(Error::msg("Unsupported agent key")),
+         }
+     }
+@@ -459,6 +539,7 @@
+             SignKey::ECDSA256(_) | SignKey::AgentECDSA256(_) => {
+                 matches!(sig_type, SigType::ECDSA256)
+             }
++            SignKey::AgentSkEd25519(_) | SignKey::AgentSkECDSA256(_) => false,
+         }
+     }
+ 
+@@ -520,6 +601,9 @@
+             SignKey::AgentRSA(_) => unreachable!(),
+             #[cfg(feature = "ecdsa256")]
+             SignKey::AgentECDSA256(_) => unreachable!(),
++            SignKey::AgentSkEd25519(_) | SignKey::AgentSkECDSA256(_) => {
++                unreachable!()
++            }
+         };
+ 
+         // {
+@@ -547,6 +631,7 @@
+             SignKey::AgentRSA(_) => true,
+             #[cfg(feature = "ecdsa256")]
+             SignKey::AgentECDSA256(_) => true,
++            SignKey::AgentSkEd25519(_) | SignKey::AgentSkECDSA256(_) => true,
+         }
+     }
+ }
+@@ -564,6 +649,8 @@
+             Self::ECDSA256(_) => "ECDSA256",
+             #[cfg(feature = "ecdsa256")]
+             Self::AgentECDSA256(_) => "AgentECDSA256",
++            Self::AgentSkEd25519(_) => "AgentSkEd25519",
++            Self::AgentSkECDSA256(_) => "AgentSkECDSA256",
+         };
+         write!(f, "SignKey::{s}")
+     }
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -59,7 +59,7 @@
+ pub use channel::{ChanOpened, Pty, SessionCommand};
+ pub use error::{Error, Result};
+ pub use packets::{PubKey, Signature};
+-pub use sign::{KeyType, OwnedSig, SignKey};
++pub use sign::{AgentSkKey, KeyType, OwnedSig, OwnedSkSig, SignKey};
+ pub use sshnames::ChanFail;
+ 
+ pub use event::{CliEvent, Event, ServEvent};

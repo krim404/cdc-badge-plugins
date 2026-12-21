@@ -22,9 +22,12 @@ members = [
     "plugins/badge_finder",
     "plugins/thermo_printer",
     "plugins/webserver",
+    "plugins/ssh",
+    "plugins/llm_chat",
 ]
 exclude = [
     "sdk/plugin_template_rust",
+    "third_party/sunset",
 ]
 
 [profile.release]

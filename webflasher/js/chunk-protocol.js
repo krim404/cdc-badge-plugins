@@ -65,15 +65,17 @@ async function waitFor(link, prefixes, timeoutMs) {
 }
 
 /**
- * Authenticate the serial session. Skipped silently when `pin` is empty.
- * Throws on failure.
+ * Authenticate the serial session. An empty `pin` sends a bare AUTH, which
+ * opens the USB session of a badge without a PIN. Throws on failure.
  */
 export async function authenticate(link, pin) {
-  if (!pin) return;
   link.clearInput();
-  await link.writeLine(`AUTH ${pin}`);
-  const resp = await waitFor(link, ["OK", "ERROR"], AUTH_TIMEOUT_MS);
+  await link.writeLine(pin ? `AUTH ${pin}` : "AUTH");
+  const resp = await waitFor(link, ["OK", "ERROR", "Usage"], AUTH_TIMEOUT_MS);
   if (!resp) throw new Error("AUTH timed out");
+  if (resp.startsWith("Usage")) throw new Error("this badge has a PIN, enter it");
+  // A build without secure serial has no AUTH command and needs none.
+  if (resp.startsWith("ERROR: Unknown command")) return;
   if (!resp.startsWith("OK")) throw new Error(`AUTH failed: ${resp}`);
 }
 

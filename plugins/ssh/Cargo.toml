@@ -1,0 +1,23 @@
+[package]
+name = "ssh"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+cdc-badge-plugin = { path = "../../sdk/cdc-badge-plugin", features = ["panic_handler"] }
+sunset = { path = "../../third_party/sunset", default-features = false, features = ["alloc"] }
+sha2 = { version = "0.11", default-features = false }
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
+
+# getrandom 0.4 calls the custom backend through `__getrandom_v03_custom`
+# (src/getrandom_shim.rs); the major must match the one sunset resolves.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = "0.4"
+
+[dev-dependencies]
+ed25519-dalek = { version = "3", default-features = false }

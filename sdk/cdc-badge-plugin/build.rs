@@ -24,6 +24,7 @@ const STRUCTS: &[(&str, &str)] = &[
     ("host_msg_sender_t", "MsgSenderRaw"),
     ("host_ftm_result_t", "FtmResultRaw"),
     ("ble_rssi_sample_t", "RssiSampleRaw"),
+    ("host_key_t", "HostKeyRaw"),
 ];
 
 /// Constant name prefixes whose values the SDK uses as `u8`.

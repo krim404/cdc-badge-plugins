@@ -1,0 +1,23 @@
+--- a/src/runner.rs
++++ b/src/runner.rs
+@@ -301,14 +301,16 @@
+     /// packets to send as required.
+     pub fn progress(&mut self) -> Result<Event<'_, 'a>> {
+         // Any previous Event must have been dropped to be able to call progress()
+-        // again, since it borrows from Runner. We can check if it was dropped
+-        // without a required response, or complete the payload handling otherwise.
++        // again, since it borrows from Runner. An event dropped without its
++        // required response is emitted again, so the application can answer
++        // it on a later call; otherwise the payload handling completes.
+         let prev = self.resume_event.take();
+         if prev.needs_resume() {
+             // Events that need a response would have cleared runner.resume_event in their
+             // resume handler.
+-            debug!("No response provided to {:?} event", prev);
+-            return error::BadUsage.fail();
++            trace!("No response yet to {:?} event, emitting it again", prev);
++            self.resume_event = prev.clone();
++            return CS::dispatch_into_event(self, prev);
+         }
+ 
+         // Another event may be pending from the same payload, emit it.

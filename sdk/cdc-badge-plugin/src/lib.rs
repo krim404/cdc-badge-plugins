@@ -47,6 +47,9 @@ pub enum Error {
     NotSupported,
     /// The retained-memory pool is full (`HOST_ERR_RMEM_FULL`).
     RmemFull,
+    /// Refused for a short time after an earlier failed attempt
+    /// (`HOST_ERR_COOLDOWN`).
+    Cooldown,
     /// A host return code outside the documented `HOST_ERR_*` set.
     Other(c_int),
 }
@@ -65,6 +68,7 @@ impl Error {
             ffi::HOST_ERR_BUSY => Error::Busy,
             ffi::HOST_ERR_NOT_SUPPORTED => Error::NotSupported,
             ffi::HOST_ERR_RMEM_FULL => Error::RmemFull,
+            ffi::HOST_ERR_COOLDOWN => Error::Cooldown,
             ffi::HOST_OK => Error::Generic,
             other => Error::Other(other),
         }
@@ -82,6 +86,7 @@ impl Error {
             Error::Busy => ffi::HOST_ERR_BUSY,
             Error::NotSupported => ffi::HOST_ERR_NOT_SUPPORTED,
             Error::RmemFull => ffi::HOST_ERR_RMEM_FULL,
+            Error::Cooldown => ffi::HOST_ERR_COOLDOWN,
             Error::Other(c) => c,
         }
     }
@@ -261,6 +266,7 @@ pub mod http;
 pub mod i18n;
 pub mod i2c;
 pub mod image;
+pub mod key_access;
 pub mod keypad;
 pub mod lifecycle;
 pub mod lockscreen;

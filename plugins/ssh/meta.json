@@ -1,0 +1,232 @@
+{
+  "id": "ssh",
+  "version": "0.1.0",
+  "author": "krim",
+  "icon_bitmap": "00007FFE4002400248024402420244024802400240F2400240027FFE00000000",
+  "host_api_level_min": "0.9",
+  "linear_memory_kb": 1024,
+  "i18n": {
+    "default_language": "en",
+    "meta": {
+      "name": {
+        "en": "SSH"
+      },
+      "description": {
+        "en": "Demo only. Defeats two-factor login, emergency use on non-critical systems. SSH client: password or badge key login, host key check, line terminal, serial gateway."
+      }
+    },
+    "strings": {
+      "new_profile": {
+        "en": "+ New profile"
+      },
+      "hint_list": {
+        "en": "Y Connect  3 Menu  N Back"
+      },
+      "menu_edit": {
+        "en": "Edit"
+      },
+      "menu_delete": {
+        "en": "Delete"
+      },
+      "menu_forget": {
+        "en": "Forget host key"
+      },
+      "delete_confirm": {
+        "en": "Delete this profile?"
+      },
+      "forgot": {
+        "en": "Host key forgotten"
+      },
+      "full": {
+        "en": "All 8 profiles are used"
+      },
+      "prompt_name": {
+        "en": "Name"
+      },
+      "prompt_host": {
+        "en": "Host"
+      },
+      "prompt_port": {
+        "en": "Port"
+      },
+      "prompt_user": {
+        "en": "User"
+      },
+      "err_host": {
+        "en": "Host is empty"
+      },
+      "err_user": {
+        "en": "User is empty"
+      },
+      "err_user_long": {
+        "en": "User name too long (max 31)"
+      },
+      "err_port": {
+        "en": "Port must be 1-65535"
+      },
+      "err_save": {
+        "en": "Profile not saved"
+      },
+      "password": {
+        "en": "Password"
+      },
+      "connecting": {
+        "en": "Connecting to"
+      },
+      "connect_failed": {
+        "en": "Connect failed"
+      },
+      "closed": {
+        "en": "Connection closed"
+      },
+      "login_failed": {
+        "en": "Login failed"
+      },
+      "rejected": {
+        "en": "Host key rejected"
+      },
+      "trust": {
+        "en": "Trust this host key?"
+      },
+      "key_changed_title": {
+        "en": "HOST KEY CHANGED"
+      },
+      "key_changed_body": {
+        "en": "The server's key differs from the stored one. Someone may be intercepting the connection. Login stopped."
+      },
+      "line": {
+        "en": "Line"
+      },
+      "keys": {
+        "en": "Keys"
+      },
+      "menu_disconnect": {
+        "en": "Disconnect"
+      },
+      "disconnect": {
+        "en": "Disconnect?"
+      },
+      "hint_term": {
+        "en": "Y Line 9 ^C 3 Tab 1 Mod N Menu"
+      },
+      "hint_mod": {
+        "en": "Y Char 1 Next"
+      },
+      "hint_closed": {
+        "en": "N Back"
+      },
+      "timeout": {
+        "en": "No answer from the server"
+      },
+      "not_sent": {
+        "en": "Not sent: shell not ready or busy"
+      },
+      "err_no_password": {
+        "en": "Server offers no password login"
+      },
+      "err_no_algo": {
+        "en": "No common algorithm"
+      },
+      "err_protocol": {
+        "en": "Protocol error"
+      },
+      "key_old": {
+        "en": "Stored:"
+      },
+      "key_new": {
+        "en": "New:"
+      },
+      "badge_keys": {
+        "en": "Badge keys"
+      },
+      "no_keys": {
+        "en": "No SSH key on the badge"
+      },
+      "hint_key": {
+        "en": "N Back"
+      },
+      "prompt_login": {
+        "en": "Login with"
+      },
+      "login_password": {
+        "en": "Password"
+      },
+      "key_missing": {
+        "en": "Key no longer on the badge"
+      },
+      "fg_needed": {
+        "en": "Open SSH on the badge first"
+      },
+      "err_badge": {
+        "en": "The badge refused the request"
+      },
+      "err_profile": {
+        "en": "Profile not found"
+      },
+      "sign_declined": {
+        "en": "Key login declined"
+      },
+      "sign_cancelled": {
+        "en": "Key login cancelled"
+      },
+      "sign_blocked": {
+        "en": "PIN blocked"
+      },
+      "sign_timeout": {
+        "en": "No answer on the badge"
+      },
+      "sign_failed": {
+        "en": "Key signature failed"
+      },
+      "sign_cooldown": {
+        "en": "Wait a few seconds, then try again"
+      },
+      "badge_busy": {
+        "en": "Badge busy or SSH not in front"
+      },
+      "key_rejected": {
+        "en": "Server rejected the key"
+      },
+      "err_no_key_login": {
+        "en": "Server offers no key login"
+      },
+      "err_key_type": {
+        "en": "Key type not supported"
+      },
+      "err_dns": {
+        "en": "Host not found"
+      },
+      "err_refused": {
+        "en": "Refused or unreachable"
+      },
+      "err_net": {
+        "en": "Network error"
+      },
+      "locked": {
+        "en": "Badge locked"
+      },
+      "menu_line_raw": {
+        "en": "Line without Enter"
+      },
+      "line_raw": {
+        "en": "Line (no Enter)"
+      },
+      "menu_more": {
+        "en": "More keys..."
+      }
+    }
+  },
+  "capabilities": {
+    "wifi": true,
+    "socket": true,
+    "key_access": true,
+    "background": true,
+    "nvs_namespace": "plg_ssh"
+  },
+  "prerequisites": {
+    "wifi_connected": {
+      "timeout_ms": 15000,
+      "on_fail": "abort"
+    }
+  }
+}

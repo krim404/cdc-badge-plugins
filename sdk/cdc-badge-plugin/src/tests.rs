@@ -5,7 +5,7 @@
 
 extern crate std;
 
-use crate::{canvas, ffi, http, i18n, msg, nvs, random, ui, Error};
+use crate::{canvas, ffi, http, i18n, key_access, msg, nvs, random, ui, Error};
 use core::cell::{Cell, RefCell};
 use core::ffi::{c_char, c_int, CStr};
 use std::string::String;
@@ -357,6 +357,7 @@ fn error_codes_round_trip() {
         Error::Busy,
         Error::NotSupported,
         Error::RmemFull,
+        Error::Cooldown,
         Error::Other(-1000),
     ];
     for e in all {
@@ -476,4 +477,190 @@ fn icon_id_maps_unknown_names_to_none() {
     assert_eq!(ui::icon_id("nope"), Ok(None));
     assert_eq!(ui::icon_id("bad\x01"), Err(Error::InvalidArg));
     assert_eq!(ui::icon_id("a\0b"), Err(Error::InvalidArg));
+}
+
+/// A `host_key_list` entry: (source, algo, public key, application).
+type KeyEntry = (u8, u8, Vec<u8>, String);
+
+std::thread_local! {
+    /// Entries `host_key_list` reports.
+    static KEYS: RefCell<Vec<KeyEntry>> = const { RefCell::new(Vec::new()) };
+    /// (source, index, length) of the last `host_key_sign` and the number of calls.
+    static KEY_SIGN: Cell<(u8, u32, usize)> = const { Cell::new((0, 0, 0)) };
+    static KEY_SIGN_CALLS: Cell<u32> = const { Cell::new(0) };
+    /// What `host_key_sign_result` returns; a signature of bytes 1..=64.
+    static KEY_RESULT: Cell<c_int> = const { Cell::new(0) };
+}
+
+#[no_mangle]
+extern "C" fn host_key_list(out: *mut ffi::HostKeyRaw, count: *mut usize) -> c_int {
+    KEYS.with_borrow(|keys| {
+        let n = keys.len().min(unsafe { *count });
+        for (i, (source, algo, public, app)) in keys.iter().take(n).enumerate() {
+            let k = unsafe { &mut *out.add(i) };
+            k.source = *source;
+            k.algo = *algo;
+            k.pub_len = public.len() as u8;
+            k.pubkey[..public.len()].copy_from_slice(public);
+            k.application[..app.len()].copy_from_slice(app.as_bytes());
+        }
+        unsafe { *count = n };
+        ffi::HOST_OK
+    })
+}
+
+#[no_mangle]
+extern "C" fn host_key_sign(
+    source: u8,
+    index: u32,
+    _msg: *const u8,
+    len: usize,
+    _action_id: u32,
+) -> c_int {
+    KEY_SIGN.set((source, index, len));
+    KEY_SIGN_CALLS.set(KEY_SIGN_CALLS.get() + 1);
+    ffi::HOST_OK
+}
+
+#[no_mangle]
+extern "C" fn host_key_sign_result(sig: *mut u8, flags: *mut u8, counter: *mut u32) -> c_int {
+    let rc = KEY_RESULT.get();
+    if rc == ffi::HOST_KEY_SIGN_OK {
+        for i in 0..64 {
+            unsafe { *sig.add(i) = i as u8 + 1 };
+        }
+        unsafe {
+            *flags = 0x05;
+            *counter = 7;
+        }
+    }
+    rc
+}
+
+fn sk_key() -> key_access::Key {
+    key_access::Key {
+        index: 1,
+        source: key_access::Source::Fido2,
+        algo: key_access::Algo::SkEd25519,
+        public_key: std::vec![0xAA; 32],
+        application: String::from("ssh:"),
+    }
+}
+
+#[test]
+fn key_list_maps_entries_and_skips_unknown_ones() {
+    KEYS.set(std::vec![
+        (
+            ffi::HOST_KEY_SRC_GPG_AUT as u8,
+            ffi::HOST_KEY_ALG_ED25519 as u8,
+            std::vec![1; 32],
+            String::new()
+        ),
+        (
+            ffi::HOST_KEY_SRC_PIV_9A as u8,
+            ffi::HOST_KEY_ALG_P256 as u8,
+            std::vec![4; 65],
+            String::new()
+        ),
+        (
+            ffi::HOST_KEY_SRC_FIDO2 as u8,
+            ffi::HOST_KEY_ALG_SK_P256 as u8,
+            std::vec![4; 65],
+            String::from("ssh:work")
+        ),
+    ]);
+    let keys = key_access::list().unwrap();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0].index, 0);
+    assert_eq!(keys[0].source, key_access::Source::GpgAut);
+    assert_eq!(keys[0].algo, key_access::Algo::Ed25519);
+    assert_eq!(keys[0].public_key, std::vec![1; 32]);
+    assert_eq!(keys[1].index, 2);
+    assert_eq!(keys[1].algo, key_access::Algo::SkP256);
+    assert_eq!(keys[1].public_key.len(), 65);
+    assert_eq!(keys[1].application, "ssh:work");
+}
+
+#[test]
+fn key_sign_passes_source_and_index_and_checks_length_first() {
+    KEY_SIGN_CALLS.set(0);
+    assert_eq!(key_access::sign(&sk_key(), &[0; 100], 9), Ok(()));
+    assert_eq!(KEY_SIGN.get(), (ffi::HOST_KEY_SRC_FIDO2 as u8, 1, 100));
+    assert_eq!(key_access::sign(&sk_key(), &[], 9), Err(Error::InvalidArg));
+    assert_eq!(
+        key_access::sign(&sk_key(), &[0; key_access::MSG_MAX + 1], 9),
+        Err(Error::InvalidArg)
+    );
+    assert_eq!(KEY_SIGN_CALLS.get(), 1);
+}
+
+#[test]
+fn key_sign_result_maps_signature_and_statuses() {
+    KEY_RESULT.set(ffi::HOST_KEY_SIGN_OK);
+    let key_access::SignOutcome::Signed(sig) = key_access::sign_result().unwrap() else {
+        panic!("no signature");
+    };
+    assert_eq!(sig.sig[0], 1);
+    assert_eq!(sig.sig[63], 64);
+    assert_eq!((sig.flags, sig.counter), (0x05, 7));
+
+    KEY_RESULT.set(ffi::HOST_KEY_SIGN_DECLINED);
+    assert_eq!(
+        key_access::sign_result(),
+        Ok(key_access::SignOutcome::Declined)
+    );
+    KEY_RESULT.set(ffi::HOST_KEY_SIGN_PIN_BLOCKED);
+    assert_eq!(
+        key_access::sign_result(),
+        Ok(key_access::SignOutcome::PinBlocked)
+    );
+    KEY_RESULT.set(ffi::HOST_ERR_BUSY);
+    assert_eq!(key_access::sign_result(), Err(Error::Busy));
+    KEY_RESULT.set(ffi::HOST_ERR_NOT_FOUND);
+    assert_eq!(key_access::sign_result(), Err(Error::NotFound));
+}
+
+#[test]
+fn ssh_blobs_follow_the_openssh_layouts() {
+    let key = sk_key();
+    let mut expected = Vec::new();
+    expected.extend_from_slice(&26u32.to_be_bytes());
+    expected.extend_from_slice(b"sk-ssh-ed25519@openssh.com");
+    expected.extend_from_slice(&32u32.to_be_bytes());
+    expected.extend_from_slice(&[0xAA; 32]);
+    expected.extend_from_slice(&4u32.to_be_bytes());
+    expected.extend_from_slice(b"ssh:");
+    assert_eq!(key.ssh_public_key_blob(), expected);
+
+    let mut raw = [0u8; 64];
+    raw[0] = 0x80; // r needs a leading zero byte
+    raw[33] = 0x01; // s has one leading zero byte to drop
+    let sig = key_access::Signature {
+        sig: raw,
+        flags: 0x01,
+        counter: 0x0102_0304,
+    };
+    let blob = sig.ssh_signature_blob(key_access::Algo::SkP256);
+    let name = b"sk-ecdsa-sha2-nistp256@openssh.com";
+    let mut want = Vec::new();
+    want.extend_from_slice(&(name.len() as u32).to_be_bytes());
+    want.extend_from_slice(name);
+    want.extend_from_slice(&((4 + 33 + 4 + 31) as u32).to_be_bytes());
+    want.extend_from_slice(&33u32.to_be_bytes());
+    want.push(0);
+    want.extend_from_slice(&raw[..32]);
+    want.extend_from_slice(&31u32.to_be_bytes());
+    want.extend_from_slice(&raw[33..]);
+    want.push(0x01);
+    want.extend_from_slice(&[1, 2, 3, 4]);
+    assert_eq!(blob, want);
+
+    let ed = key_access::Signature {
+        sig: [9; 64],
+        flags: 0,
+        counter: 0,
+    };
+    let blob = ed.ssh_signature_blob(key_access::Algo::Ed25519);
+    assert_eq!(blob.len(), 4 + 11 + 4 + 64);
+    assert_eq!(&blob[4..15], b"ssh-ed25519");
 }

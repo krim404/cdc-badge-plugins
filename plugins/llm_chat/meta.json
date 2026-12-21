@@ -1,0 +1,92 @@
+{
+  "id": "llm_chat",
+  "version": "0.1.0",
+  "author": "krim",
+  "icon_bitmap": "00007FFE800180018001999999998001800171FE0A000C000800000000000000",
+  "host_api_level_min": "0.9",
+  "linear_memory_kb": 768,
+  "i18n": {
+    "default_language": "en",
+    "meta": {
+      "name": {
+        "en": "LLM Chat"
+      },
+      "description": {
+        "en": "Chat with an OpenAI-compatible LLM endpoint."
+      }
+    },
+    "strings": {
+      "new_chat": { "en": "+ New chat" },
+      "untitled": { "en": "New chat" },
+      "hint_list": { "en": "[Y] Open [3] Menu [N] Back" },
+      "hint_chat": { "en": "[Y] Ask [2/8] Scroll [3] Menu" },
+      "hint_settings": { "en": "[Y] Edit [N] Back" },
+      "menu_delete": { "en": "Delete chat" },
+      "menu_settings": { "en": "Settings" },
+      "menu_chat": { "en": "Chat" },
+      "menu_show": { "en": "Show answer" },
+      "menu_regenerate": { "en": "Regenerate" },
+      "menu_edit": { "en": "Edit last question" },
+      "menu_clear": { "en": "Clear chat" },
+      "delete_confirm": { "en": "Delete this chat?" },
+      "clear_confirm": { "en": "Clear this chat?" },
+      "not_configured": { "en": "Set endpoint and model first" },
+      "endpoint_missing": { "en": "Set the endpoint first" },
+      "full": { "en": "12 chats saved - delete one first" },
+      "ask_prompt": { "en": "Message" },
+      "you": { "en": "You" },
+      "ai": { "en": "AI" },
+      "no_messages": { "en": "(no messages - press Y)" },
+      "no_answer": { "en": "No answer here" },
+      "nothing_to_send": { "en": "No question to send" },
+      "truncated": { "en": "Answer cut off (max tokens)" },
+      "empty_answer": { "en": "Empty answer" },
+      "bad_answer": { "en": "Unexpected answer from server" },
+      "key_invalid": { "en": "API key rejected" },
+      "timeout": { "en": "Timeout - lower max tokens" },
+      "net_error": { "en": "Server not reachable" },
+      "save_failed": { "en": "Saving failed" },
+      "load_failed": { "en": "Chat could not be loaded" },
+      "settings": { "en": "Settings" },
+      "set_endpoint": { "en": "Endpoint" },
+      "set_key": { "en": "API key" },
+      "set_model": { "en": "Model" },
+      "set_system": { "en": "System prompt" },
+      "set_max_tokens": { "en": "Max tokens" },
+      "set_temp": { "en": "Temperature" },
+      "set_reset": { "en": "Reset all" },
+      "value_none": { "en": "-" },
+      "value_set": { "en": "set" },
+      "value_default": { "en": "default" },
+      "prompt_endpoint": { "en": "Base URL, e.g. https://host/v1" },
+      "endpoint_invalid": { "en": "Use an http:// or https:// URL" },
+      "key_too_long": { "en": "API key too long for secure storage" },
+      "key_saved": { "en": "API key saved" },
+      "key_removed": { "en": "API key removed" },
+      "models_loading": { "en": "Loading models..." },
+      "models_failed": { "en": "No model list - enter the name" },
+      "models_title": { "en": "Models" },
+      "model_manual": { "en": "Manual entry" },
+      "slider_max_tokens": { "en": "Max tokens (0 = default)" },
+      "slider_temp": { "en": "Temperature (0 = default, 8 = 0.7)" },
+      "reset_confirm": { "en": "Erase all chats, settings and the API key?" },
+      "reset_done": { "en": "Reset done" },
+      "reset_failed": { "en": "Reset incomplete - try again" }
+    }
+  },
+  "capabilities": {
+    "wifi": true,
+    "http": true,
+    "vfat": true,
+    "rmem": [
+      "llm_key"
+    ],
+    "nvs_namespace": "plg_llm_chat"
+  },
+  "prerequisites": {
+    "wifi_connected": {
+      "timeout_ms": 15000,
+      "on_fail": "abort"
+    }
+  }
+}

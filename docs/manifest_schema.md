@@ -138,7 +138,7 @@ for what each one allows, how it is enforced, and the behavioral flags
 
 | Field | Type | Meaning |
 |-------|------|---------|
-| `wifi`, `ble`, `http`, `socket`, `net_listen`, `display_lowlevel`, `usb_cdc`, `vfat`, `vcard`, `alarm`, `pixel_strip`, `ui_exclusive` | bool | Gate the matching host API family. `pixel_strip` also needs its data pin granted (`grove`, `sao` or a pin list). |
+| `wifi`, `ble`, `http`, `socket`, `net_listen`, `display_lowlevel`, `usb_cdc`, `vfat`, `vcard`, `alarm`, `key_access`, `pixel_strip`, `ui_exclusive` | bool | Gate the matching host API family. `pixel_strip` also needs its data pin granted (`grove`, `sao` or a pin list). |
 | `background`, `autoload`, `prevent_sleep` | bool | Behavioral flags. |
 | `grove`, `sao` | bool | Hardware port shortcuts. |
 | `rmem` | string[] | Named secure-memory slots (1-15 chars). Requires `nvs_namespace`. |

@@ -1,0 +1,9 @@
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -1,5 +1,5 @@
+ // TODO
+-pub const DEFAULT_WINDOW: usize = 1000;
++pub const DEFAULT_WINDOW: usize = 16384;
+ pub const DEFAULT_MAX_PACKET: usize = 1000;
+ 
+ /// Maximum SSH packet size, from RFC4253.

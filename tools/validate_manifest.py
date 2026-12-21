@@ -98,7 +98,7 @@ FEATURE_MAX_PER_PLUGIN = 4
 BOOL_CAPABILITIES = {
     "wifi", "ble", "http", "socket", "ui_exclusive", "display_lowlevel", "sao",
     "grove", "pixel_strip", "background", "usb_cdc", "prevent_sleep", "autoload",
-    "vfat", "vcard", "net_listen", "alarm",
+    "vfat", "vcard", "net_listen", "alarm", "key_access",
 }
 STRING_LIST_CAPABILITIES = {"rmem", "ecc", "ble_service_uuids", "message_types", "provides"}
 INT_LIST_CAPABILITIES = {"gpio_pins", "pwm_pins", "adc_pins", "i2c_bus"}

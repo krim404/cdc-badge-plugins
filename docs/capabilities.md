@@ -27,10 +27,11 @@ Examples:
 | `host_http_open(...)` | `http: true` |
 | `host_browser_open(url)` | `http: true` |
 | `host_socket_*` | `socket: true`; read, write and close of a connection taken with `host_net_accept` need only `net_listen: true` |
-| `host_display_*` low-level GFX | `display_lowlevel: true` |
+| `host_display_*` low-level GFX (only while one of the plugin's own views or modals is on top) | `display_lowlevel: true` |
 | `host_ble_*` (GATT server + central) | `ble: true`; plugin characteristics need a paired, encrypted link; central functions act only on the link the plugin opened with `host_ble_connect` |
 | `host_vcard_*` (own + received vCard store) | `vcard: true` |
 | `host_alarm_*` (alarms of the plugin) | `alarm: true` |
+| `host_key_*` (SSH login signatures with the badge's existing keys) | `key_access: true` |
 | `host_ext_feature_register_handler(name, ...)` | `provides` must contain `name` |
 | `host_net_listen/accept/close` (inbound TCP server) | `net_listen: true` |
 | `host_msg_*` (badge-to-badge message transfer) | `ble: true` **and** a non-empty `message_types` |
@@ -131,3 +132,46 @@ Two plugins may declare the same physical pin. The first one that uses it holds 
 ## Forbidden APIs
 
 A small set of APIs are simply not exported to plugins, regardless of capability declaration: anything that touches the badge PIN, BLE bond management, charger control, deep sleep, and direct HID report emission. The list lives in the [host API reference](host_api_reference.md#not-exported).
+
+## Key access (`key_access`)
+
+`key_access: true` lets a plugin log in to SSH servers with keys the badge
+already has: the OpenPGP AUT key when it is Ed25519, and the FIDO2 resident
+credentials whose application starts with `ssh:`. The permission page shows it
+as "Badge keys (SSH login)".
+
+- The plugin gets public keys and signatures only. It cannot create, import,
+  export, copy or change a key, and gets no credential id or user handle. The
+  list needs no confirmation, so a `key_access` plugin can read the badge's SSH
+  public keys and FIDO2 application names, which identify the user.
+- It signs nothing but an SSH publickey login request (RFC 4252 section 7)
+  naming the chosen key, checked strictly by the firmware; anything else is
+  `HOST_ERR_INVALID_ARG` and shows nothing. There is no generic signing.
+- Every signature needs Y on a firmware screen (the key, "SSH login as" the
+  user, the plugin name and id; Y from the badge keypad only, accepted after
+  the panel shows the screen), then the PIN the key needs on a firmware PIN
+  screen: the OpenPGP user PIN (PW1) for the AUT key, the badge PIN for a FIDO2
+  credential that needs user verification (credProtect
+  userVerificationRequired or alwaysUv). The plugin never sees the PIN or a key
+  press there, and cannot start a request's PIN entry without the user's Y;
+  within a request the PIN screen comes back after a wrong PIN. Nothing can be
+  drawn or opened over these screens, low-level drawing included, and the
+  plugin has no input focus while they are shown. A USB FIDO2 or OpenPGP touch
+  request closes them (`HOST_KEY_SIGN_CANCELLED`) and shows its own prompt.
+- The screen binds the user and the key, not the server: the session id is an
+  opaque hash.
+- `host_key_sign` returns `HOST_ERR_BUSY` unless one of the plugin's own views
+  is on top with no prompt, modal or exclusive screen open (a self-closing toast
+  does not count: the request waits for it), and while another request runs or
+  a USB FIDO2 or OpenPGP touch request waits for the user. It returns
+  `HOST_ERR_COOLDOWN` for 10 s after the last request of a plugin with the same
+  id ended without a signature (also across a restart).
+- Shared state behaves like normal use over USB: PW1 counts on the same retry
+  counter as the smart card (a correct PW1 authorizes this one signature and
+  leaves no verified state; a wrong one ends a PW1 verification of a running
+  USB card session); the FIDO2 signature counter goes up like for a
+  getAssertion, so server-side counter checks stay valid. The keys keep working
+  over USB exactly as before (`gpg-agent` ssh support, `ssh -i id_ed25519_sk`),
+  and the badge holds no lock or session for the plugin between requests.
+- With an active KDF-DO the OpenPGP key is not offered: its PIN is a hash `gpg`
+  computes, which the keypad cannot enter.

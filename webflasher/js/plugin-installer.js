@@ -253,10 +253,8 @@ async function installPlugin(plugin, rowEl, { wasm, meta, lang }) {
 
   try {
     const pin = (pinInputEl.value || "").trim();
-    if (pin) {
-      log("Authenticating...");
-      await authenticate(link, pin);
-    }
+    log("Authenticating...");
+    await authenticate(link, pin);
 
     const sizeStr = lang
       ? `${wasm.length} B wasm, ${meta.length} B meta, ${lang.length} B lang`
@@ -283,8 +281,7 @@ async function installPlugin(plugin, rowEl, { wasm, meta, lang }) {
 connectBtn.addEventListener("click", async () => {
   try {
     if (link.isConnected()) {
-      // AUTH without a PIN ends the badge's serial session.
-      try { await link.writeLine("AUTH"); } catch {}
+      try { await link.writeLine("LOGOUT"); } catch {}
       await link.disconnect();
       connectBtn.textContent = "Connect via Serial";
       setConnStatus("Disconnected", "info");
