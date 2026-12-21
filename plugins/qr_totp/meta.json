@@ -1,0 +1,76 @@
+{
+  "id": "qr_totp",
+  "version": "0.1.4",
+  "author": "skalinko",
+  "icon_bitmap": "00007E7E42424A4242427E7E00000000000000007E7E42424A4242427E7E0000",
+  "host_api_level_min": "0.9",
+  "linear_memory_kb": 192,
+  "i18n": {
+    "default_language": "en",
+    "meta": {
+      "name": {
+        "en": "QR TOTP import"
+      },
+      "description": {
+        "en": "Adds TOTP accounts to the 2FA store from otpauth:// QR codes read by a GM60 scanner on the Grove pins (GV0/GV1)."
+      }
+    },
+    "strings": {
+      "ready": {
+        "en": "Scan a TOTP QR code"
+      },
+      "rx": {
+        "en": "Bytes received"
+      },
+      "no_uart": {
+        "en": "Scanner port busy or missing"
+      },
+      "not_otp": {
+        "en": "Not an otpauth QR code"
+      },
+      "migration": {
+        "en": "Export QR not supported"
+      },
+      "hotp": {
+        "en": "HOTP is not supported"
+      },
+      "invalid": {
+        "en": "Invalid otpauth data"
+      },
+      "too_long": {
+        "en": "Scan too long"
+      },
+      "confirm": {
+        "en": "Confirm on the badge"
+      },
+      "busy": {
+        "en": "Busy, scan again"
+      },
+      "cooldown": {
+        "en": "Wait 10 s, then scan again"
+      },
+      "added": {
+        "en": "Account added"
+      },
+      "declined": {
+        "en": "Not added"
+      },
+      "failed": {
+        "en": "Exists already or failed"
+      },
+      "pin_blocked": {
+        "en": "PIN blocked"
+      },
+      "encoding": {
+        "en": "Character set error (umlauts?)"
+      }
+    }
+  },
+  "capabilities": {
+    "grove": true,
+    "uart": true,
+    "key_access": true,
+    "ui_exclusive": false
+  },
+  "prerequisites": {}
+}

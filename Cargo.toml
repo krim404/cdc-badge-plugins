@@ -24,6 +24,7 @@ members = [
     "plugins/webserver",
     "plugins/ssh",
     "plugins/llm_chat",
+    "plugins/qr_totp",
 ]
 exclude = [
     "sdk/plugin_template_rust",
