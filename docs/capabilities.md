@@ -31,7 +31,7 @@ Examples:
 | `host_ble_*` (GATT server + central) | `ble: true`; plugin characteristics need a paired, encrypted link; central functions act only on the link the plugin opened with `host_ble_connect` |
 | `host_vcard_*` (own + received vCard store) | `vcard: true` |
 | `host_alarm_*` (alarms of the plugin) | `alarm: true` |
-| `host_key_*` (SSH login signatures with the badge's existing keys) | `key_access: true` |
+| `host_key_*` (SSH login signatures with the badge's existing keys, the plugin's own TOTP entries) | `key_access: true` |
 | `host_ext_feature_register_handler(name, ...)` | `provides` must contain `name` |
 | `host_net_listen/accept/close` (inbound TCP server) | `net_listen: true` |
 | `host_msg_*` (badge-to-badge message transfer) | `ble: true` **and** a non-empty `message_types` |
@@ -39,6 +39,9 @@ Examples:
 | vFAT file storage (`host_fs_*`) | `vfat: true`; within the [storage limits](#storage-limits) |
 | `host_gpio_*` | pin in `gpio_pins`, `pwm_pins` or `adc_pins`, or `grove: true` for GPIO 2/3, or `sao: true` for GPIO 15/16 |
 | `host_pixel_strip_*` | `pixel_strip: true`; the data pin is granted like a `host_gpio_*` pin and held by the strip owner |
+| `host_uart_*` | `uart: true`; TX and RX are granted like `host_gpio_*` pins and held by the UART owner |
+| `host_spi_*` | `spi: true`; every bus pin is granted like a `host_gpio_*` pin and held by the bus owner |
+| `host_gpio_watch` | pin granted as for `host_gpio_*` |
 | `host_gpio_pwm_*` | pin granted as for `host_gpio_*` |
 | `host_adc_read(pin, ...)` | pin granted as for `host_gpio_*` |
 | `host_i2c_*` | bus in `i2c_bus` (bus 0 is reserved) |
@@ -135,10 +138,21 @@ A small set of APIs are simply not exported to plugins, regardless of capability
 
 ## Key access (`key_access`)
 
-`key_access: true` lets a plugin log in to SSH servers with keys the badge
-already has: the OpenPGP AUT key when it is Ed25519, and the FIDO2 resident
-credentials whose application starts with `ssh:`. The permission page shows it
-as "Badge keys (SSH login)".
+`key_access: true` lets a plugin use the badge's secrets in the secure element
+with the user's consent: SSH login signatures with keys the badge already has
+(the OpenPGP AUT key when it is Ed25519, and the FIDO2 resident credentials
+whose application starts with `ssh:`), and adding TOTP entries to the 2FA store
+and listing, changing and deleting the entries it added. The permission page
+shows it as "Badge keys and 2FA"; the first start asks a second time with a
+security warning.
+
+- TOTP: `host_key_totp_add` queues a new entry, `host_key_totp_list` returns
+  the plugin's own entries without secrets, `host_key_totp_edit` and
+  `host_key_totp_delete` queue a change or deletion of one of them. Each add,
+  change and delete needs Y on a firmware screen (account, issuer, plugin) and
+  the badge PIN. The plugin cannot read a secret or a code, nor reach an entry
+  it did not add; it owns an entry until the user changes or deletes it in the
+  2FA menu or over USB, or uninstalls the plugin.
 
 - The plugin gets public keys and signatures only. It cannot create, import,
   export, copy or change a key, and gets no credential id or user handle. The
@@ -157,7 +171,7 @@ as "Badge keys (SSH login)".
   within a request the PIN screen comes back after a wrong PIN. Nothing can be
   drawn or opened over these screens, low-level drawing included, and the
   plugin has no input focus while they are shown. A USB FIDO2 or OpenPGP touch
-  request closes them (`HOST_KEY_SIGN_CANCELLED`) and shows its own prompt.
+  request closes them (`HOST_KEY_STATUS_CANCELLED`) and shows its own prompt.
 - The screen binds the user and the key, not the server: the session id is an
   opaque hash.
 - `host_key_sign` returns `HOST_ERR_BUSY` unless one of the plugin's own views

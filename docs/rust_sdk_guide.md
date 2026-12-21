@@ -42,7 +42,8 @@ the host checks at load (`extern "C" fn() -> i32`).
 
 Highlights below. The crate also has `canvas`, `crypto`, `display`,
 `fs`, `gpio`, `i2c`, `keypad`, `lockscreen`, `pixel_strip`, `random`,
-`rmem`, `sao`, `secure_element`, `socket`, `sysinfo`, `usb`, and `wifi`. See the
+`rmem`, `sao`, `secure_element`, `socket`, `spi`, `sysinfo`, `uart`, `usb`,
+and `wifi`. See the
 generated crate docs (`cargo doc -p cdc-badge-plugin --open`) for the full API.
 
 | Module | Use |
@@ -53,7 +54,7 @@ generated crate docs (`cargo doc -p cdc-badge-plugin --open`) for the full API.
 | `http` | `http::Request` for HTTP requests, `http::open_in_browser(url)` opens a URL in the badge browser. Needs `http: true`. |
 | `time` | `time::uptime_ms()`, `time::local_time()`, ... |
 | `alarm` | Alarms the firmware rings for the plugin, also while it is not loaded: `alarm::add_once(unix_time, label)`, `alarm::add_repeat(hour, minute, days, label)`, `alarm::remove(id)`, `alarm::clear()`, `alarm::list()`. Needs `alarm: true`. |
-| `key_access` | SSH login signatures with the badge's existing keys: `key_access::list()` returns `Key`s (`ssh_public_key_blob()` for `authorized_keys` and the login request), `key_access::sign(&key, msg, action_id)` asks the user, `key_access::sign_result()` returns a `SignOutcome` (`Signed(Signature)`, `Declined`, ...); `Signature::ssh_signature_blob(algo)` builds the blob the SSH client sends. Needs `key_access: true` and firmware 0.9.2 and newer. |
+| `key_access` | The badge's secrets with the user's consent. SSH login: `key_access::list()` returns `Key`s (`ssh_public_key_blob()` for `authorized_keys` and the login request), `key_access::sign(&key, msg, action_id)` queues a signature, `key_access::sign_result()` takes it. TOTP: `TotpEntry::from_otpauth(uri)` parses a scanned QR code, `totp_add`, `totp_list`, `totp_edit` and `totp_delete` manage the plugin's own entries; the outcome arrives as an action, read it with `Outcome::from_status`. |
 | `power` | Battery level, USB state, charge status. |
 | `nvs` | Per-plugin namespaced key/value. `get_blob/set_blob/get_str/set_str/get_u32/set_u32`. Writes past the [storage limits](capabilities.md#storage-limits) return `Error::NoMemory`. |
 | `i18n` | `i18n::tr_key(...)`, `i18n::current_language()` |

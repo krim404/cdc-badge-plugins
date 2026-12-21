@@ -81,10 +81,44 @@ pub fn read(pin: u8) -> Result<bool> {
 }
 
 /// \brief Release the pin so other capabilities (e.g. SAO, Grove) can
-///        claim it again.
+///        claim it again. A watch on it ends. `Err(Error::Busy)` while this
+///        plugin's UART, SPI bus or pixel strip holds the pin.
 /// \param pin Pin number to release.
 pub fn release(pin: u8) -> Result<()> {
     check(unsafe { ffi::host_gpio_release(pin) })
+}
+
+/// \brief Edge a [`watch`] reacts to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    Rising,
+    Falling,
+    Any,
+}
+
+impl Edge {
+    fn as_u8(self) -> u8 {
+        match self {
+            Edge::Rising => ffi::HOST_GPIO_EDGE_RISING as u8,
+            Edge::Falling => ffi::HOST_GPIO_EDGE_FALLING as u8,
+            Edge::Any => ffi::HOST_GPIO_EDGE_ANY as u8,
+        }
+    }
+}
+
+/// \brief Fire `plugin_on_action(action_id, pin, level)` after an edge on
+///        `pin`, or stop watching with `edge = None`.
+///
+/// The pin's input is enabled; direction and pull stay as set, so an output
+/// sees its own writes. All edges until the next plugin tick (50 ms) merge
+/// into one action with the level at delivery. The watch ends with
+/// [`release`] or the plugin's unload.
+/// \param pin       Pin number from the manifest.
+/// \param edge      Edge to react to, `None` to stop.
+/// \param action_id Action fired on an edge.
+pub fn watch(pin: u8, edge: Option<Edge>, action_id: u32) -> Result<()> {
+    let edge = edge.map_or(ffi::HOST_GPIO_EDGE_NONE as u8, Edge::as_u8);
+    check(unsafe { ffi::host_gpio_watch(pin, edge, action_id) })
 }
 
 /// \brief Start a PWM signal on a pin.

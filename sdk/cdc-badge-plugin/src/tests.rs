@@ -367,6 +367,40 @@ fn error_codes_round_trip() {
 }
 
 #[test]
+fn otpauth_uris_parse_into_totp_entries() {
+    use key_access::{TotpAlgo, TotpEntry};
+    let e = TotpEntry::from_otpauth(
+        "otpauth://totp/ACME%20Co:john.doe%40email.com?secret=JBSWY3DPEHPK3PXP&issuer=ACME%20Co&algorithm=SHA256&digits=8&period=60",
+    )
+    .unwrap();
+    assert_eq!(e.name, "john.doe@email.com");
+    assert_eq!(e.issuer, "ACME Co");
+    assert_eq!(e.secret, "JBSWY3DPEHPK3PXP");
+    assert_eq!((e.digits, e.period, e.algorithm), (8, 60, TotpAlgo::Sha256));
+
+    let plain = TotpEntry::from_otpauth("otpauth://totp/alice?secret=ABC").unwrap();
+    assert_eq!((plain.name.as_str(), plain.issuer.as_str()), ("alice", ""));
+    assert_eq!(
+        (plain.digits, plain.period, plain.algorithm),
+        (0, 0, TotpAlgo::Sha1)
+    );
+
+    for bad in [
+        "otpauth://hotp/alice?secret=ABC&counter=1",
+        "otpauth://totp/alice",
+        "otpauth://totp/alice?secret=ABC&algorithm=MD5",
+        "otpauth://totp/al%2?secret=ABC",
+        "https://example.com/?secret=ABC",
+    ] {
+        assert_eq!(
+            TotpEntry::from_otpauth(bad),
+            Err(Error::InvalidArg),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn name_lists_skip_empty_and_zero_filled_entries() {
     let list = b"a\n\0\0\n\0bc\n\nd\n";
     assert_eq!(crate::split_names(list), ["a", "bc", "d"]);
@@ -525,7 +559,7 @@ extern "C" fn host_key_sign(
 #[no_mangle]
 extern "C" fn host_key_sign_result(sig: *mut u8, flags: *mut u8, counter: *mut u32) -> c_int {
     let rc = KEY_RESULT.get();
-    if rc == ffi::HOST_KEY_SIGN_OK {
+    if rc == ffi::HOST_KEY_STATUS_OK {
         for i in 0..64 {
             unsafe { *sig.add(i) = i as u8 + 1 };
         }
@@ -596,7 +630,7 @@ fn key_sign_passes_source_and_index_and_checks_length_first() {
 
 #[test]
 fn key_sign_result_maps_signature_and_statuses() {
-    KEY_RESULT.set(ffi::HOST_KEY_SIGN_OK);
+    KEY_RESULT.set(ffi::HOST_KEY_STATUS_OK);
     let key_access::SignOutcome::Signed(sig) = key_access::sign_result().unwrap() else {
         panic!("no signature");
     };
@@ -604,12 +638,12 @@ fn key_sign_result_maps_signature_and_statuses() {
     assert_eq!(sig.sig[63], 64);
     assert_eq!((sig.flags, sig.counter), (0x05, 7));
 
-    KEY_RESULT.set(ffi::HOST_KEY_SIGN_DECLINED);
+    KEY_RESULT.set(ffi::HOST_KEY_STATUS_DECLINED);
     assert_eq!(
         key_access::sign_result(),
         Ok(key_access::SignOutcome::Declined)
     );
-    KEY_RESULT.set(ffi::HOST_KEY_SIGN_PIN_BLOCKED);
+    KEY_RESULT.set(ffi::HOST_KEY_STATUS_PIN_BLOCKED);
     assert_eq!(
         key_access::sign_result(),
         Ok(key_access::SignOutcome::PinBlocked)

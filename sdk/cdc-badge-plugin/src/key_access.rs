@@ -1,19 +1,28 @@
 //! \file
-//! \brief SSH login signatures with the badge's existing keys.
+//! \brief Use the badge's secrets in the secure element with the user's consent.
 //!
-//! Requires the manifest capability `key_access: true`; only the foreground
-//! plugin of the unlocked badge may call. The keys are the OpenPGP AUT key
-//! (when it is Ed25519) and the FIDO2 resident credentials whose application
-//! starts with `ssh:`. The plugin gets public keys and signatures only: it
-//! cannot create or change a key and never sees a PIN.
+//! Requires the manifest capability `key_access: true`, which gets a second
+//! warning before the plugin's first start. Only the foreground plugin of the
+//! unlocked badge may start a request. What a plugin can do:
 //!
-//! [`sign`] accepts nothing but the data an SSH client signs for a publickey
-//! login (RFC 4252 section 7) naming the chosen key; anything else is
-//! [`Error::InvalidArg`]. The firmware then asks the user on its own screens
-//! (Y, then the PIN the key needs) and fires `plugin_on_action(action_id, 0,
-//! status)`; take the outcome once with [`sign_result`].
+//! - SSH login: [`list`] the usable public keys (the OpenPGP AUT key when it is
+//!   Ed25519, the FIDO2 resident credentials whose application starts with
+//!   `ssh:`), [`sign`] an SSH publickey login with one, [`sign_result`].
+//! - TOTP: [`totp_add`] an entry (for example from a scanned otpauth:// QR
+//!   code, see [`TotpEntry::from_otpauth`]), and [`totp_list`], [`totp_edit`]
+//!   and [`totp_delete`] the entries this plugin added.
+//!
+//! It cannot create, import, export or change a key, reach a 2FA entry it did
+//! not add, read a 2FA secret or code, or see a PIN. Every request runs the
+//! same consent flow: the call only queues it, the firmware asks the user on
+//! its own screens (Y, then the PIN the operation needs; always the badge PIN
+//! for TOTP) and fires `plugin_on_action(action_id, 0, status)` with a
+//! `HOST_KEY_STATUS_*` status ([`Outcome::from_status`]). One request runs at a
+//! time over all plugins; after an outcome other than OK the plugin waits 10 s
+//! ([`Error::Cooldown`]).
 
 use crate::{check, ffi, Error, Result};
+use alloc::ffi::CString;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -160,6 +169,38 @@ impl Signature {
     }
 }
 
+/// \brief Outcome of a request, from the action's `user_data`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// Signed, or the TOTP change stored.
+    Done,
+    /// The user answered N.
+    Declined,
+    /// PIN entry cancelled, long N, badge lock or the plugin left the foreground.
+    Cancelled,
+    /// No PIN attempt left.
+    PinBlocked,
+    /// No answer within 90 s on one screen.
+    Timeout,
+    /// Key changed or gone, signature failed, or the store refused the entry.
+    Failed,
+}
+
+impl Outcome {
+    /// \brief Outcome of a `HOST_KEY_STATUS_*` status; `None` for an unknown one.
+    pub fn from_status(status: u32) -> Option<Self> {
+        match status as core::ffi::c_int {
+            ffi::HOST_KEY_STATUS_OK => Some(Outcome::Done),
+            ffi::HOST_KEY_STATUS_DECLINED => Some(Outcome::Declined),
+            ffi::HOST_KEY_STATUS_CANCELLED => Some(Outcome::Cancelled),
+            ffi::HOST_KEY_STATUS_PIN_BLOCKED => Some(Outcome::PinBlocked),
+            ffi::HOST_KEY_STATUS_TIMEOUT => Some(Outcome::Timeout),
+            ffi::HOST_KEY_STATUS_FAILED => Some(Outcome::Failed),
+            _ => None,
+        }
+    }
+}
+
 /// \brief Outcome of a [`sign`] request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignOutcome {
@@ -178,16 +219,16 @@ pub enum SignOutcome {
 
 impl SignOutcome {
     /// \brief Outcome of a status without signature, as the action's
-    ///        `user_data` carries it; `None` for [`ffi::HOST_KEY_SIGN_OK`] or an
+    ///        `user_data` carries it; `None` for [`ffi::HOST_KEY_STATUS_OK`] or an
     ///        unknown status.
     pub fn from_status(status: u32) -> Option<Self> {
-        match status as core::ffi::c_int {
-            ffi::HOST_KEY_SIGN_DECLINED => Some(SignOutcome::Declined),
-            ffi::HOST_KEY_SIGN_CANCELLED => Some(SignOutcome::Cancelled),
-            ffi::HOST_KEY_SIGN_PIN_BLOCKED => Some(SignOutcome::PinBlocked),
-            ffi::HOST_KEY_SIGN_TIMEOUT => Some(SignOutcome::Timeout),
-            ffi::HOST_KEY_SIGN_FAILED => Some(SignOutcome::Failed),
-            _ => None,
+        match Outcome::from_status(status)? {
+            Outcome::Done => None,
+            Outcome::Declined => Some(SignOutcome::Declined),
+            Outcome::Cancelled => Some(SignOutcome::Cancelled),
+            Outcome::PinBlocked => Some(SignOutcome::PinBlocked),
+            Outcome::Timeout => Some(SignOutcome::Timeout),
+            Outcome::Failed => Some(SignOutcome::Failed),
         }
     }
 }
@@ -225,7 +266,7 @@ pub fn list() -> Result<Vec<Key>> {
 /// \param msg The data the SSH client signs: string session_id, byte 50,
 ///        string user, string "ssh-connection", string "publickey", byte 1,
 ///        string [`Algo::ssh_name`], string [`Key::ssh_public_key_blob`].
-/// \param action_id Fired with the `HOST_KEY_SIGN_*` status when it ended.
+/// \param action_id Fired with the `HOST_KEY_STATUS_*` status when it ended.
 /// \return `Ok` once the request is queued; `Err(Error::InvalidArg)` when `key`
 ///         is not in this plugin's last [`list`] or `msg` is not a login
 ///         request for it; `Err(Error::Busy)` unless one of the plugin's own
@@ -260,7 +301,7 @@ pub fn sign_result() -> Result<SignOutcome> {
     if rc < 0 {
         return Err(Error::from_code(rc));
     }
-    if rc == ffi::HOST_KEY_SIGN_OK {
+    if rc == ffi::HOST_KEY_STATUS_OK {
         return Ok(SignOutcome::Signed(Signature {
             sig,
             flags,
@@ -268,4 +309,218 @@ pub fn sign_result() -> Result<SignOutcome> {
         }));
     }
     SignOutcome::from_status(rc as u32).ok_or(Error::Other(rc))
+}
+
+/// Most TOTP entries [`totp_list`] reports.
+pub const TOTP_LIST_MAX: usize = ffi::HOST_KEY_TOTP_LIST_MAX as usize;
+
+/// \brief Hash algorithm of a TOTP entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TotpAlgo {
+    Sha1,
+    Sha256,
+    Sha512,
+}
+
+impl TotpAlgo {
+    fn raw(self) -> u8 {
+        match self {
+            TotpAlgo::Sha1 => ffi::HOST_KEY_TOTP_SHA1 as u8,
+            TotpAlgo::Sha256 => ffi::HOST_KEY_TOTP_SHA256 as u8,
+            TotpAlgo::Sha512 => ffi::HOST_KEY_TOTP_SHA512 as u8,
+        }
+    }
+
+    fn from_raw(v: u8) -> Option<Self> {
+        match core::ffi::c_int::from(v) {
+            ffi::HOST_KEY_TOTP_SHA1 => Some(TotpAlgo::Sha1),
+            ffi::HOST_KEY_TOTP_SHA256 => Some(TotpAlgo::Sha256),
+            ffi::HOST_KEY_TOTP_SHA512 => Some(TotpAlgo::Sha512),
+            _ => None,
+        }
+    }
+}
+
+/// \brief A TOTP entry to add or the new fields of an edit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TotpEntry {
+    /// Account label, 1-64 bytes.
+    pub name: String,
+    /// Issuer, 0-32 bytes.
+    pub issuer: String,
+    /// Shared secret in Base32; empty in an edit keeps the stored secret.
+    pub secret: String,
+    /// 6-8; 0 selects 6.
+    pub digits: u8,
+    /// Seconds per code; 0 selects 30.
+    pub period: u32,
+    pub algorithm: TotpAlgo,
+}
+
+impl TotpEntry {
+    /// \brief Parse an `otpauth://totp/` URI as a QR code carries it
+    ///        (Key Uri Format): label `issuer:account` or `account`, the
+    ///        parameters `secret` (required), `issuer`, `digits`, `period`
+    ///        and `algorithm`.
+    /// \return `Err(Error::InvalidArg)` for another scheme or type (HOTP),
+    ///         a missing secret or a malformed field.
+    pub fn from_otpauth(uri: &str) -> Result<Self> {
+        const PREFIX: &str = "otpauth://totp/";
+        let head = uri.get(..PREFIX.len()).ok_or(Error::InvalidArg)?;
+        if !head.eq_ignore_ascii_case(PREFIX) {
+            return Err(Error::InvalidArg);
+        }
+        let rest = &uri[PREFIX.len()..];
+        let (label, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let label = percent_decode(label)?;
+        let (mut issuer, name) = match label.split_once(':') {
+            Some((i, n)) => (String::from(i), String::from(n.trim_start())),
+            None => (String::new(), label),
+        };
+        let mut entry = TotpEntry {
+            name,
+            issuer: String::new(),
+            secret: String::new(),
+            digits: 0,
+            period: 0,
+            algorithm: TotpAlgo::Sha1,
+        };
+        for pair in query.split('&').filter(|p| !p.is_empty()) {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let value = percent_decode(value)?;
+            match key.to_ascii_lowercase().as_str() {
+                "secret" => entry.secret = value,
+                "issuer" => issuer = value,
+                "digits" => entry.digits = value.parse().map_err(|_| Error::InvalidArg)?,
+                "period" => entry.period = value.parse().map_err(|_| Error::InvalidArg)?,
+                "algorithm" => {
+                    entry.algorithm = match value.to_ascii_uppercase().as_str() {
+                        "SHA1" => TotpAlgo::Sha1,
+                        "SHA256" => TotpAlgo::Sha256,
+                        "SHA512" => TotpAlgo::Sha512,
+                        _ => return Err(Error::InvalidArg),
+                    }
+                }
+                _ => {}
+            }
+        }
+        if entry.secret.is_empty() || entry.name.is_empty() {
+            return Err(Error::InvalidArg);
+        }
+        entry.issuer = issuer;
+        Ok(entry)
+    }
+}
+
+/// Decodes `%XX` escapes of a URI component as UTF-8.
+fn percent_decode(text: &str) -> Result<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = text.get(i + 1..i + 3).ok_or(Error::InvalidArg)?;
+            out.push(u8::from_str_radix(hex, 16).map_err(|_| Error::InvalidArg)?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| Error::InvalidArg)
+}
+
+/// \brief A TOTP entry this plugin owns, without its secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TotpInfo {
+    /// Handle for [`totp_edit`] and [`totp_delete`].
+    pub id: u32,
+    pub name: String,
+    pub issuer: String,
+    pub digits: u8,
+    pub period: u32,
+    pub algorithm: TotpAlgo,
+}
+
+/// \brief Ask the user to add `entry` to the 2FA store (Y, then the badge PIN).
+/// \return `Ok` once queued; `Err(Error::InvalidArg)` for a field out of range
+///         or an invalid secret; `Err(Error::Busy)` and `Err(Error::Cooldown)`
+///         as for [`sign`]. An entry with this label and issuer is found only
+///         after the user confirmed and ends the request as [`Outcome::Failed`].
+pub fn totp_add(entry: &TotpEntry, action_id: u32) -> Result<()> {
+    let (name, issuer, secret) = totp_strings(entry)?;
+    check(unsafe {
+        ffi::host_key_totp_add(
+            name.as_ptr(),
+            issuer.as_ptr(),
+            secret.as_ptr(),
+            entry.digits,
+            entry.period,
+            entry.algorithm.raw(),
+            action_id,
+        )
+    })
+}
+
+/// \brief The TOTP entries this plugin added and still owns.
+pub fn totp_list() -> Result<Vec<TotpInfo>> {
+    let mut raw: Vec<ffi::HostKeyTotpRaw> = crate::zeroed_vec(TOTP_LIST_MAX);
+    let mut count: usize = TOTP_LIST_MAX;
+    check(unsafe { ffi::host_key_totp_list(raw.as_mut_ptr(), &mut count) })?;
+    raw.truncate(count.min(TOTP_LIST_MAX));
+    Ok(raw
+        .iter()
+        .filter_map(|e| {
+            Some(TotpInfo {
+                id: e.id,
+                name: c_text(&e.name),
+                issuer: c_text(&e.issuer),
+                digits: e.digits,
+                period: e.period,
+                algorithm: TotpAlgo::from_raw(e.algorithm)?,
+            })
+        })
+        .collect())
+}
+
+/// \brief Ask the user to change entry `id` to `entry` (Y, then the badge
+///        PIN); an empty `entry.secret` keeps the stored secret.
+/// \return As [`totp_add`], and `Err(Error::NotFound)` when this plugin does
+///         not own entry `id`.
+pub fn totp_edit(id: u32, entry: &TotpEntry, action_id: u32) -> Result<()> {
+    let (name, issuer, secret) = totp_strings(entry)?;
+    check(unsafe {
+        ffi::host_key_totp_edit(
+            id,
+            name.as_ptr(),
+            issuer.as_ptr(),
+            secret.as_ptr(),
+            entry.digits,
+            entry.period,
+            entry.algorithm.raw(),
+            action_id,
+        )
+    })
+}
+
+/// \brief Ask the user to delete entry `id` (Y, then the badge PIN).
+/// \return `Ok` once queued; `Err(Error::NotFound)` when this plugin does not
+///         own entry `id`; `Err(Error::Busy)` and `Err(Error::Cooldown)` as
+///         for [`sign`].
+pub fn totp_delete(id: u32, action_id: u32) -> Result<()> {
+    check(unsafe { ffi::host_key_totp_delete(id, action_id) })
+}
+
+fn totp_strings(entry: &TotpEntry) -> Result<(CString, CString, CString)> {
+    Ok((
+        crate::cstring(&entry.name)?,
+        crate::cstring(&entry.issuer)?,
+        crate::cstring(&entry.secret)?,
+    ))
+}
+
+/// Text of a NUL-terminated byte buffer.
+fn c_text(buf: &[u8]) -> String {
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..end]).into_owned()
 }

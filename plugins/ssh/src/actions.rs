@@ -5,7 +5,7 @@
 //! views `user_data` = 1 on confirm and 0 on cancel, confirm dialogs 1 or 0,
 //! canvases `user_data` = the ASCII key, view hide/show hooks
 //! `user_data` = 0, a finished key signature `user_data` = its
-//! `HOST_KEY_SIGN_*` status.
+//! `HOST_KEY_STATUS_*` status.
 
 // Profile list (plugin root).
 pub const ACT_LIST_SELECT: u32 = 10;

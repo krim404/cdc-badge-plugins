@@ -23,6 +23,8 @@ const BOOL_CAPABILITIES = {
   sao: "Use the SAO port (GPIO 15, 16 and the SAO EEPROM)",
   grove: "Use the Grove port (GPIO 2, 3)",
   pixel_strip: "Drive an LED pixel strip",
+  uart: "Use a serial port (UART) on its pins",
+  spi: "Use an SPI bus on its pins",
   background: "Keep running in the background",
   autoload: "Start automatically when the badge boots",
   usb_cdc: "Use the USB serial port",
@@ -30,6 +32,7 @@ const BOOL_CAPABILITIES = {
   vfat: "Store files on the badge",
   vcard: "Read and write vCards",
   alarm: "Set alarms",
+  key_access: "Security risk: ask to use the badge keys (SSH login) and to add, change and delete its own 2FA entries; every request needs your Y and PIN on the badge",
 };
 
 const isUint8 = (v) => Number.isInteger(v) && v >= 0 && v <= UINT8_MAX;

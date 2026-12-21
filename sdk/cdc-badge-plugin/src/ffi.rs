@@ -127,6 +127,18 @@ pub struct HostKeyRaw {
     pub application: [u8; HOST_KEY_APP_MAX as usize],
 }
 
+/// Mirrors `host_key_totp_t` in host_api.h.
+#[repr(C)]
+pub struct HostKeyTotpRaw {
+    pub id: u32,
+    pub period: u32,
+    pub digits: u8,
+    pub algorithm: u8,
+    pub reserved: [u8; 2],
+    pub name: [u8; HOST_KEY_TOTP_NAME_MAX as usize],
+    pub issuer: [u8; HOST_KEY_TOTP_ISSUER_MAX as usize],
+}
+
 /// \brief C struct mirrors made of integers and integer arrays only, for
 ///        which all-zero bytes are a valid value.
 ///
@@ -140,4 +152,5 @@ unsafe impl Zeroable for MsgSenderRaw {}
 unsafe impl Zeroable for FtmResultRaw {}
 unsafe impl Zeroable for RssiSampleRaw {}
 unsafe impl Zeroable for HostKeyRaw {}
+unsafe impl Zeroable for HostKeyTotpRaw {}
 unsafe impl Zeroable for crate::ble::RemoteChar {}

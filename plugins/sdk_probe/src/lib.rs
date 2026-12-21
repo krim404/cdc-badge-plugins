@@ -50,9 +50,10 @@ use alloc::string::String;
 // the host API (`time`, `power`, `nvs`, ...). `plugin_main!` is a macro that
 // wires up the boilerplate the firmware expects.
 use cdc_badge_plugin::{
-    ble, canvas, cmd, crypto, display, event, feature, fs, gpio, http, i18n, i2c, image, keypad,
-    lifecycle, lockscreen, log, net, nvs, pixel_strip, plugin_main, power, qr, random, rmem, sao,
-    secure_element, socket, surface, sysinfo, time, ui, usb, vcard, wifi, Error, PluginCell,
+    ble, canvas, cmd, crypto, display, event, feature, fs, gpio, http, i18n, i2c, image,
+    key_access, keypad, lifecycle, lockscreen, log, net, nvs, pixel_strip, plugin_main, power, qr,
+    random, rmem, sao, secure_element, socket, spi, surface, sysinfo, time, uart, ui, usb, vcard,
+    wifi, Error, PluginCell,
 };
 
 plugin_main!();
@@ -76,6 +77,33 @@ const ALERT_ACTION_ID: u32 = 4244;
 /// Handler action for the `probe_echo` external feature (declared in
 /// meta.json's `provides`).
 const ECHO_ACTION_ID: u32 = 4500;
+/// Action the GPIO watch on SAO GPIO 15 fires.
+const WATCH_ACTION_ID: u32 = 4600;
+/// Action the UART fires while received bytes wait.
+const UART_RX_ACTION_ID: u32 = 4601;
+/// Action of the TOTP requests of `PLUGIN CMD sdk_probe totp ...`.
+const TOTP_ACTION_ID: u32 = 4602;
+
+/// Test entry `PLUGIN CMD sdk_probe totp add` asks to add.
+const TOTP_TEST_URI: &str =
+    "otpauth://totp/SDK%20Probe:probe@badge?secret=JBSWY3DPEHPK3PXP&issuer=SDK%20Probe";
+/// Label `PLUGIN CMD sdk_probe totp edit <id>` changes the entry to.
+const TOTP_EDITED_NAME: &str = "probe-edited@badge";
+
+/// Pin of the single-wire UART loopback: TX and RX on SAO GPIO 2.
+const UART_PIN: u8 = gpio::pins::SAO_GPIO2;
+/// Line the UART probes send and expect back.
+const UART_PATTERN: &[u8] = b"probe-uart";
+/// UART baud rate of the loopback.
+const UART_BAUD: u32 = 115_200;
+/// Longest wait of one UART call, in milliseconds.
+const UART_WAIT_MS: u32 = 100;
+
+/// SPI clock of the bus probe, in Hz.
+const SPI_FREQ_HZ: u32 = 1_000_000;
+/// JEDEC "read ID" command the SPI probe sends; nothing answers, so MISO
+/// shows the level of its pull resistor.
+const SPI_PROBE_TX: [u8; 4] = [0x9F, 0x00, 0x00, 0x00];
 
 /// How long the "running" toast stays on screen, in milliseconds.
 const RUNNING_TOAST_MS: u16 = 1500;
@@ -159,12 +187,54 @@ pub extern "C" fn plugin_on_exit() -> i32 {
 /// Answers `PLUGIN CMD sdk_probe <text>`: exercises the command channel inside
 /// a dispatch. Each `cmd::reply_line` becomes one `| ` line on the serial
 /// console, followed by `OK` (the closure returned `Ok`).
+///
+/// `totp add`, `totp list`, `totp edit <id>` and `totp del <id>` run the
+/// key_access TOTP round trip on a test entry. Add, edit and delete ask the
+/// user on the badge (Y, then the badge PIN); the outcome is logged by
+/// plugin_on_action.
 #[no_mangle]
 pub extern "C" fn plugin_on_cmd(len: u32) -> i32 {
     cmd::handle(len, |command| {
+        if let Some(args) = command.strip_prefix("totp ") {
+            return totp_cmd(args.trim());
+        }
         cmd::reply_line(&format!("command = {:?}", command))?;
         cmd::reply_line(&format!("cmd::REPLY_MAX = {}", cmd::REPLY_MAX))
     })
+}
+
+/// One `totp ...` command; see plugin_on_cmd.
+fn totp_cmd(args: &str) -> cdc_badge_plugin::Result<()> {
+    let (verb, rest) = args.split_once(' ').unwrap_or((args, ""));
+    let id = || rest.trim().parse::<u32>().map_err(|_| Error::InvalidArg);
+    match verb {
+        "add" => {
+            let entry = key_access::TotpEntry::from_otpauth(TOTP_TEST_URI)?;
+            key_access::totp_add(&entry, TOTP_ACTION_ID)?;
+            cmd::reply_line("queued: confirm on the badge")
+        }
+        "list" => {
+            for e in key_access::totp_list()? {
+                cmd::reply_line(&format!(
+                    "{} {}:{} {} digits {} s {:?}",
+                    e.id, e.issuer, e.name, e.digits, e.period, e.algorithm
+                ))?;
+            }
+            Ok(())
+        }
+        "edit" => {
+            let mut entry = key_access::TotpEntry::from_otpauth(TOTP_TEST_URI)?;
+            entry.name = String::from(TOTP_EDITED_NAME);
+            entry.secret = String::new(); // keeps the stored secret
+            key_access::totp_edit(id()?, &entry, TOTP_ACTION_ID)?;
+            cmd::reply_line("queued: confirm on the badge")
+        }
+        "del" => {
+            key_access::totp_delete(id()?, TOTP_ACTION_ID)?;
+            cmd::reply_line("queued: confirm on the badge")
+        }
+        _ => cmd::reply_line("usage: totp add | list | edit <id> | del <id>"),
+    }
 }
 
 /// Receives the answer to the deferred lockscreen alert: `user_data` is 1 for Y
@@ -177,6 +247,34 @@ pub extern "C" fn plugin_on_action(action_id: u32, _idx: u32, user_data: u32) ->
         } else {
             "lockscreen::alert answered NO"
         });
+    }
+    if action_id == WATCH_ACTION_ID {
+        // gpio::watch: `idx` is the pin, `user_data` its level at delivery.
+        line(&format!(
+            "gpio::watch fired: pin {} level {} [ok]",
+            _idx, user_data
+        ));
+        log::if_err(TAG, gpio::watch(_idx as u8, None, 0));
+        log::if_err(TAG, gpio::release(_idx as u8));
+    }
+    if action_id == TOTP_ACTION_ID {
+        line(&format!(
+            "key_access totp outcome = {:?}",
+            key_access::Outcome::from_status(user_data)
+        ));
+    }
+    if action_id == UART_RX_ACTION_ID {
+        // uart rx action: `user_data` is the number of bytes waiting.
+        let mut buf = [0u8; 32];
+        let got = uart::read(&mut buf, 0);
+        let ok = got.map(|n| &buf[..n]) == Ok(UART_PATTERN);
+        line(&format!(
+            "uart rx action: {} byte(s) waiting, read {:?} [{}]",
+            user_data,
+            got,
+            pass(ok)
+        ));
+        log::if_err(TAG, uart::close());
     }
     if action_id == ECHO_ACTION_ID {
         // probe_echo job: consume the payload, log it, report success -
@@ -259,6 +357,10 @@ fn run_probe() {
     probe_secure_element();
     probe_keypad();
     probe_gpio();
+    probe_spi();
+    probe_uart();
+    probe_gpio_watch(); // after spi: opening a bus on a watched pin ends the watch
+    probe_key_access();
     probe_i2c();
     probe_sao();
     probe_http(); // before WiFi: WiFi probing may drop the connection
@@ -663,6 +765,134 @@ fn probe_gpio() {
         BLOCKED_PIN,
         gpio::read(BLOCKED_PIN)
     ));
+}
+
+// gpio::watch: get an action when a pin changes level instead of polling it.
+// The pin's input stays enabled next to the output, so writing the pin is
+// enough to trigger it. The action arrives on a later tick in
+// plugin_on_action, which stops the watch and releases the pin.
+fn probe_gpio_watch() {
+    line("-- gpio::watch (SAO GPIO 15, self-triggered) --");
+    let pin = gpio::pins::SAO_GPIO1;
+    line(&format!(
+        "gpio::set_direction = {:?}",
+        gpio::set_direction(pin, gpio::Direction::Output)
+    ));
+    line(&format!("gpio::write(low) = {:?}", gpio::write(pin, false)));
+    line(&format!(
+        "gpio::watch(rising) = {:?}",
+        gpio::watch(pin, Some(gpio::Edge::Rising), WATCH_ACTION_ID)
+    ));
+    line(&format!("gpio::write(high) = {:?}", gpio::write(pin, true)));
+    line("gpio::watch: action expected on the next tick");
+}
+
+// key_access: use the badge's secrets with the user's consent. Every request
+// that changes something asks the user on the badge, so the probe run only
+// checks what needs no answer: the otpauth parser, the list of this plugin's
+// TOTP entries and the refusals at the call. `PLUGIN CMD sdk_probe totp ...`
+// runs the real round trip.
+fn probe_key_access() {
+    line("-- key_access (TOTP, no request needing an answer) --");
+    let entry = key_access::TotpEntry::from_otpauth(TOTP_TEST_URI);
+    line(&format!(
+        "key_access::TotpEntry::from_otpauth = {:?}",
+        entry
+    ));
+    line(&format!(
+        "key_access::totp_list = {:?}",
+        key_access::totp_list()
+    ));
+    if let Ok(mut bad) = entry {
+        bad.secret = String::from("not base32!");
+        line(&format!(
+            "key_access::totp_add(bad secret) = {:?} (expect InvalidArg)",
+            key_access::totp_add(&bad, TOTP_ACTION_ID)
+        ));
+    }
+    line(&format!(
+        "key_access::totp_delete(foreign id) = {:?} (expect NotFound)",
+        key_access::totp_delete(u32::from(u16::MAX), TOTP_ACTION_ID)
+    ));
+}
+
+// spi: a full-duplex bus to sensors, displays, flash chips. Open it on
+// granted pins, then every transfer sends bytes and reads the same number
+// back. No device is attached here, so MISO shows the level of its pull
+// resistor: all 0xFF with pull-up, all 0x00 with pull-down.
+fn probe_spi() {
+    line("-- spi (SCLK Grove SIG1, MOSI SAO 15, MISO SAO 16, no device) --");
+    let pins = spi::Pins {
+        sclk: gpio::pins::GROVE_1,
+        mosi: Some(gpio::pins::SAO_GPIO1),
+        miso: Some(gpio::pins::SAO_GPIO2),
+        cs: None,
+    };
+    let opened = spi::open(pins, 0, SPI_FREQ_HZ);
+    line(&format!("spi::open = {:?}", opened));
+    if opened.is_err() {
+        return;
+    }
+    for (pull, expect) in [(gpio::Pull::Up, 0xFF), (gpio::Pull::Down, 0x00)] {
+        log::if_err(TAG, gpio::set_pull(gpio::pins::SAO_GPIO2, pull));
+        let rx = spi::transfer(&SPI_PROBE_TX);
+        let ok = rx
+            .as_ref()
+            .is_ok_and(|bytes| bytes.iter().all(|&b| b == expect));
+        line(&format!(
+            "spi::transfer (MISO {:?}) = {:02X?} [{}]",
+            pull,
+            rx,
+            pass(ok)
+        ));
+    }
+    line(&format!("spi::write = {:?}", spi::write(&SPI_PROBE_TX)));
+    line(&format!("spi::read(2) = {:02X?}", spi::read(2)));
+    line(&format!(
+        "spi::write_read = {:02X?}",
+        spi::write_read(&[0x9F], 3)
+    ));
+    line(&format!("spi::close = {:?}", spi::close()));
+    line(&format!(
+        "spi::transfer (closed) = {:?} (expect NotFound)",
+        spi::transfer(&SPI_PROBE_TX)
+    ));
+}
+
+// uart: a serial line to GPS modules, other microcontrollers, sensors. TX and
+// RX on the same pin make a single-wire bus that hears its own bytes, a
+// loopback without a cable. The first round polls with `read`; the second
+// opens with a receive action, which fires on a later tick and closes the
+// UART in plugin_on_action.
+fn probe_uart() {
+    line("-- uart (single-wire loopback on SAO 16) --");
+    let config = uart::Config::n81(UART_BAUD);
+    let opened = uart::open(Some(UART_PIN), Some(UART_PIN), config, 0);
+    line(&format!("uart::open = {:?}", opened));
+    if opened.is_err() {
+        return;
+    }
+    line(&format!(
+        "uart::write = {:?}",
+        uart::write(UART_PATTERN, UART_WAIT_MS)
+    ));
+    let mut buf = [0u8; 32];
+    let got = uart::read(&mut buf[..UART_PATTERN.len()], UART_WAIT_MS);
+    let ok = got.map(|n| &buf[..n]) == Ok(UART_PATTERN);
+    line(&format!("uart::read = {:?} [{}]", got, pass(ok)));
+    line(&format!(
+        "uart::read (empty) = {:?}",
+        uart::read(&mut buf, 0)
+    ));
+    line(&format!(
+        "uart::open (rx action) = {:?}",
+        uart::open(Some(UART_PIN), Some(UART_PIN), config, UART_RX_ACTION_ID)
+    ));
+    line(&format!(
+        "uart::write = {:?}",
+        uart::write(UART_PATTERN, UART_WAIT_MS)
+    ));
+    line("uart: rx action expected on the next tick");
 }
 
 // i2c: talk to add-on chips over the two-wire bus. `scan` finds which 7-bit

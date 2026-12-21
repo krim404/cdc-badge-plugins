@@ -82,6 +82,8 @@ ON_FAIL_VALUES = {"abort", "warn", "callback"}
 # usable while the firmware runs without a UART console.
 ALLOWED_PINS = {2, 3, 4, 5, 6, 7, 9, 14, 15, 16, 40, 43, 44}
 PIN_FIELDS = ("gpio_pins", "pwm_pins", "adc_pins")
+# Capabilities whose host API takes its pins through the GPIO pin lock.
+PIN_USER_CAPABILITIES = ("pixel_strip", "uart", "spi")
 # I2C bus 0 is the internal charger and IO expander bus (CapabilityChecker.cpp).
 RESERVED_I2C_BUS = 0
 
@@ -97,7 +99,7 @@ FEATURE_MAX_PER_PLUGIN = 4
 
 BOOL_CAPABILITIES = {
     "wifi", "ble", "http", "socket", "ui_exclusive", "display_lowlevel", "sao",
-    "grove", "pixel_strip", "background", "usb_cdc", "prevent_sleep", "autoload",
+    "grove", "pixel_strip", "uart", "spi", "background", "usb_cdc", "prevent_sleep", "autoload",
     "vfat", "vcard", "net_listen", "alarm", "key_access",
 }
 STRING_LIST_CAPABILITIES = {"rmem", "ecc", "ble_service_uuids", "message_types", "provides"}
@@ -219,10 +221,11 @@ def check_capabilities(manifest_id: str, caps) -> None:
     if RESERVED_I2C_BUS in caps.get("i2c_bus", []):
         raise ManifestError(f"I2C bus {RESERVED_I2C_BUS} is reserved for internal hardware")
 
-    if caps.get("pixel_strip") and not (
-        caps.get("grove") or caps.get("sao") or any(caps.get(f) for f in PIN_FIELDS)
-    ):
-        raise ManifestError("pixel_strip needs a granted data pin: 'grove', 'sao' or a pin list")
+    for name in PIN_USER_CAPABILITIES:
+        if caps.get(name) and not (
+            caps.get("grove") or caps.get("sao") or any(caps.get(f) for f in PIN_FIELDS)
+        ):
+            raise ManifestError(f"{name} needs a granted pin: 'grove', 'sao' or a pin list")
 
     ns = caps.get("nvs_namespace", "")
     if not isinstance(ns, str):
