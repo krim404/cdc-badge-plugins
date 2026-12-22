@@ -22,6 +22,8 @@ use core::ffi::{c_char, c_int};
 pub const HOST_API_LEVEL_MAJOR: u16 = ffi::HOST_API_LEVEL_MAJOR as u16;
 /// \brief Minor part of the host API level this SDK targets.
 pub const HOST_API_LEVEL_MINOR: u16 = ffi::HOST_API_LEVEL_MINOR as u16;
+/// \brief Patch part of the host API level this SDK targets.
+pub const HOST_API_LEVEL_PATCH: u16 = ffi::HOST_API_LEVEL_PATCH as u16;
 
 /// \brief Unified error type for every fallible host API call.
 ///
@@ -256,6 +258,7 @@ pub mod ble;
 pub mod canvas;
 pub mod cmd;
 pub mod crypto;
+pub mod describe;
 pub mod display;
 pub mod event;
 pub mod feature;
@@ -300,8 +303,8 @@ mod tests;
 #[global_allocator]
 static GLOBAL: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
 
-/// \brief Emit the `plugin_required_api_major` / `_minor` exports the
-///        host reads at load time.
+/// \brief Emit the `plugin_required_api_major` / `_minor` / `_patch`
+///        exports the host reads at load time.
 ///
 /// Every plugin must invoke this exactly once, in the module that defines its
 /// lifecycle exports. The build then fails unless that module defines the four
@@ -320,6 +323,10 @@ macro_rules! plugin_main {
         #[no_mangle]
         pub extern "C" fn plugin_required_api_minor() -> u16 {
             $crate::HOST_API_LEVEL_MINOR
+        }
+        #[no_mangle]
+        pub extern "C" fn plugin_required_api_patch() -> u16 {
+            $crate::HOST_API_LEVEL_PATCH
         }
     };
 }

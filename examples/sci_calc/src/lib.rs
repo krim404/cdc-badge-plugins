@@ -15,8 +15,11 @@ extern crate alloc;
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
-use cdc_badge_plugin::{canvas, fs, i18n, log, nvs, plugin_main, time, ui, PluginCell, Result};
+use cdc_badge_plugin::{
+    canvas, describe, fs, i18n, log, nvs, plugin_main, time, ui, PluginCell, Result,
+};
 
 mod engine;
 use engine::{AngleMode, Calc, CalcError, Constant, Op, Unary};
@@ -91,6 +94,9 @@ const NVS_ANGLE: &str = "angle";
 const HISTORY_FILE: &str = "history.txt";
 
 static CALC: PluginCell<Calc> = PluginCell::new(Calc::new());
+/// Status line description of the face, which [`open_canvas`] pushes anew.
+static STATUS_SAID: PluginCell<describe::Committed<String>> =
+    PluginCell::new(describe::Committed::new());
 
 fn error_key(e: CalcError) -> &'static str {
     match e {
@@ -158,7 +164,32 @@ fn draw_face(full: bool) -> Result<()> {
     }
 
     canvas::commit(full)?;
+    describe_status(&calc);
     Ok(())
+}
+
+/// \brief Speech output reads the status line (line 0 of the face) in words:
+///        angle mode, memory flag and the pending operator.
+fn describe_status(calc: &Calc) {
+    let angle = if calc.angle == AngleMode::Deg {
+        "a11y_deg"
+    } else {
+        "a11y_rad"
+    };
+    let mut words = Vec::from([String::from(i18n::tr_key(angle))]);
+    if calc.mem_set {
+        words.push(String::from(i18n::tr_key("a11y_mem")));
+    }
+    let pending = calc.pending_symbol();
+    if !pending.is_empty() {
+        words.push(i18n::fill(i18n::tr_key("a11y_pending"), &[("op", pending)]));
+    }
+    let committed = STATUS_SAID
+        .borrow_mut()
+        .commit(describe::words(&words), |said| {
+            describe::amend(|edit| edit.replace(describe::Part::Line(0), said))
+        });
+    log::if_err(TAG, committed);
 }
 
 fn redraw() -> Result<()> {
@@ -352,6 +383,7 @@ fn load_angle() -> Result<()> {
 
 fn open_canvas() -> Result<()> {
     canvas::push("", ACT_CANVAS_KEY, 0)?;
+    *STATUS_SAID.borrow_mut() = describe::Committed::new();
     canvas::set_long_press_action(ACT_CANVAS_LONG)?;
     canvas::set_footer(i18n::tr_key("hint"))?;
     draw_face(true)

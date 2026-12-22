@@ -33,6 +33,7 @@ def header_define(name: str) -> int:
 
 HOST_API_LEVEL_MAJOR = header_define("HOST_API_LEVEL_MAJOR")
 HOST_API_LEVEL_MINOR = header_define("HOST_API_LEVEL_MINOR")
+HOST_API_LEVEL_PATCH = header_define("HOST_API_LEVEL_PATCH")
 RMEM_NAME_MAX = header_define("HOST_RMEM_NAME_MAX")
 ECC_NAME_MAX = header_define("HOST_ECC_NAME_MAX")
 
@@ -40,7 +41,7 @@ REQUIRED_STRINGS = ("id", "version", "host_api_level_min")
 OPTIONAL_STRINGS = ("author", "icon", "icon_bitmap")
 ID_PATTERN = re.compile(r"[a-z][a-z0-9_]{1,31}")
 VERSION_PATTERN = re.compile(r"\d+\.\d+\.\d+")
-API_LEVEL_PATTERN = re.compile(r"(\d{1,5})\.(\d{1,5})")
+API_LEVEL_PATTERN = re.compile(r"(\d{1,5})\.(\d{1,5})(?:\.(\d{1,5}))?")
 UINT8_MAX = 0xFF
 UINT16_MAX = 0xFFFF
 INT32_MIN, INT32_MAX = -(2**31), 2**31 - 1
@@ -150,13 +151,16 @@ def check_string_list(field: str, values, pattern=None, max_len=None) -> None:
 
 
 def check_api_level(level: str) -> None:
+    """MAJOR.MINOR[.PATCH], a missing PATCH is 0; the same major and a
+    (minor, patch) up to the host's."""
     match = API_LEVEL_PATTERN.fullmatch(level)
-    if not match or any(int(part) > UINT16_MAX for part in match.groups()):
-        raise ManifestError("host_api_level_min must be MAJOR.MINOR")
-    major, minor = (int(part) for part in match.groups())
-    if major != HOST_API_LEVEL_MAJOR or minor > HOST_API_LEVEL_MINOR:
+    parts = [int(part or 0) for part in match.groups()] if match else []
+    if not parts or any(part > UINT16_MAX for part in parts):
+        raise ManifestError("host_api_level_min must be MAJOR.MINOR or MAJOR.MINOR.PATCH")
+    major, minor, patch = parts
+    if major != HOST_API_LEVEL_MAJOR or (minor, patch) > (HOST_API_LEVEL_MINOR, HOST_API_LEVEL_PATCH):
         raise ManifestError(f"host_api_level_min {level} is not provided by host API "
-                            f"{HOST_API_LEVEL_MAJOR}.{HOST_API_LEVEL_MINOR}")
+                            f"{HOST_API_LEVEL_MAJOR}.{HOST_API_LEVEL_MINOR}.{HOST_API_LEVEL_PATCH}")
 
 
 def check_i18n(i18n) -> None:

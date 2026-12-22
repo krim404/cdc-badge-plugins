@@ -13,7 +13,7 @@ The firmware rejects a manifest that repeats a key within one object, gives a fi
 | `author` | string | no | Free text. |
 | `icon` | string | no | Built-in icon: a bitmap icon name or `glyph:XX`. See [Icon](#icon). |
 | `icon_bitmap` | string | no | Own 16x16 icon, 64 hex digits. See [Icon](#icon). |
-| `host_api_level_min` | string | yes | Minimum host API level required, `MAJOR.MINOR`. The firmware loads the plugin if the major matches its own and the minor is not higher. |
+| `host_api_level_min` | string | yes | Minimum host API level required, `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` (a missing patch is 0). The firmware loads the plugin if the major matches its own and (minor, patch) is not higher. |
 | `linear_memory_kb` | int | no | Linear memory limit, 16-4096 KB, default 64. The firmware rounds it up to whole 64 KB WebAssembly pages and caps the plugin's linear memory with it: `memory.grow` beyond it returns -1, and a module whose initial memory is larger does not load. See [Choosing `linear_memory_kb`](#choosing-linear_memory_kb). |
 | `i18n` | object | no | Localised strings (see below). |
 | `capabilities` | object | no | What the plugin is allowed to do. |

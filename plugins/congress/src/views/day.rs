@@ -5,7 +5,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::layout::*;
-use super::{day_at, hhmm, room_of, timeline_of, Cx, DayState};
+use super::{day_at, hhmm, room_of, running, timeline_of, Cx, DayState, Graphics};
 use crate::gfx::paint::Painter;
 use crate::gfx::text::{truncate, wrap, Font};
 use crate::gfx::widgets::{dotted_rule, footer, scrollbar, symbols, symbols_width};
@@ -32,7 +32,7 @@ pub(super) fn event_row(p: &mut dyn Painter, cx: &Cx, i: usize, y: i16, selected
     if selected {
         p.rect(0, y, SEL_W, ROW_RULE_DY, true);
     }
-    let running = cx.now.is_some_and(|now| e.start <= now && now < e.end);
+    let running = running(cx, e);
     if running {
         p.set_ink_white(selected);
         p.rect(0, y + ROW_TIME_BOX_DY, ROW_TIME_BOX_W, ROW_TIME_BOX_H, true);
@@ -70,10 +70,8 @@ fn first_shown(sel: usize, total: usize) -> usize {
 
 /// \brief The day's events around the selection with the timeline of that day, a scrollbar and the key footer
 ///        with the position of the selection.
-pub fn render(st: &DayState, cx: &Cx, p: &mut dyn Painter) {
-    if let Some(d) = day_at(cx, st.day) {
-        timeline_of(p, cx, Some(d));
-    }
+pub(super) fn render(st: &DayState, cx: &Cx, p: &mut dyn Painter) -> Graphics {
+    let timeline = timeline_of(p, cx, day_at(cx, st.day));
     let total = st.list.len();
     let first = first_shown(st.sel, total);
     let shown = total.saturating_sub(first).min(DAY_ROWS);
@@ -93,6 +91,10 @@ pub fn render(st: &DayState, cx: &Cx, p: &mut dyn Painter) {
         )
     });
     footer(p, &cx.tr.tr("hint_day"), position.as_deref());
+    Graphics {
+        event: st.list.get(st.sel).copied(),
+        timeline,
+    }
 }
 
 #[cfg(test)]

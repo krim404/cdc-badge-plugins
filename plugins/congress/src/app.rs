@@ -514,7 +514,7 @@ mod host {
     use alloc::format;
     use alloc::rc::Rc;
     use cdc_badge_plugin::{
-        canvas, cmd, log, msg, nvs, plugin_main, power, rmem, time, ui, Error, PluginCell,
+        canvas, cmd, describe, log, msg, nvs, plugin_main, power, rmem, time, ui, Error, PluginCell,
     };
     use core::cell::Cell;
     use core::future::Future;
@@ -632,6 +632,10 @@ mod host {
         /// Alarms moved and removed by the last schedule update.
         sync_alarms: Option<(u16, u16)>,
         job: Option<SyncJob>,
+        /// Alt text of the screen drawn last.
+        alt: Option<String>,
+        /// Alt text last committed for the canvas.
+        described: describe::Committed<Option<String>>,
     }
 
     /// \brief A running sync, stepped by `plugin_on_tick`; dropping it cancels the sync.
@@ -660,6 +664,8 @@ mod host {
                 pending: Pending::None,
                 sync_alarms: None,
                 job: None,
+                alt: None,
+                described: describe::Committed::new(),
             };
             let m = &mut app.model;
             if let Some(s) = cache::load_schedule() {
@@ -713,12 +719,21 @@ mod host {
         fn draw(&mut self, full: bool) {
             log::if_err(TAG, canvas::clear());
             let mut p = CanvasPainter::default();
-            views::render(&self.current(), &self.cx(), &mut p);
+            self.alt = views::render(&self.current(), &self.cx(), &mut p);
             if let Some(e) = p.error {
                 warn("canvas", e);
             }
             log::if_err(TAG, canvas::commit(full));
             self.ticker.reset(time::unix_time(), time::is_time_set());
+            self.describe();
+        }
+
+        /// \brief Give the canvas the alt text of the screen drawn last while it is the top view; a view on top
+        ///        of it would take the amendment.
+        fn describe(&mut self) {
+            if SHOWN.get() {
+                log::if_err(TAG, self.described.set_alt(self.alt.clone()));
+            }
         }
 
         /// \brief Keep the description bucket of event `i` loaded.
@@ -1437,8 +1452,14 @@ mod host {
     #[no_mangle]
     pub extern "C" fn plugin_on_action(action_id: u32, _idx: u32, user_data: u32) -> i32 {
         match action_id {
-            ACT_HIDE => SHOWN.set(false),
-            ACT_SHOW => SHOWN.set(true),
+            ACT_HIDE => {
+                SHOWN.set(false);
+                with_app(|a| a.described = describe::Committed::new());
+            }
+            ACT_SHOW => {
+                SHOWN.set(true);
+                with_app(App::describe);
+            }
             ACT_MSG => on_message(),
             _ => {
                 if with_app(|a| a.on_action(action_id, user_data)) == Some(true) {

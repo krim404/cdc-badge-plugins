@@ -22,11 +22,14 @@ mod sprites;
 mod plugin {
 
     use cdc_badge_plugin::{
-        canvas, event, log, nvs, plugin_main, random, time, ui, PluginCell, Result,
+        canvas, describe, event, i18n, log, nvs, plugin_main, random, time, ui, PluginCell, Result,
     };
+
+    use alloc::string::ToString;
 
     use crate::game::{
         clamp_speed_level, step_interval_ms, Direction, Game, StepOutcome, HIGHSCORE_KEYS,
+        SPEED_LEVELS,
     };
     use crate::render::{self, Layout};
 
@@ -129,7 +132,25 @@ mod plugin {
         *GAME.borrow_mut() = Some(game);
         LAST_STEP_MS.set(time::uptime_ms());
         SCREEN.set(Screen::Playing);
+        describe_screen(true);
         rendered
+    }
+
+    /// \brief Speech output: the alt text of the game board while a round
+    ///        runs, else the speed level the title screen shows as boxes.
+    fn describe_screen(playing: bool) {
+        let amended = if playing {
+            describe::set_alt(Some(i18n::tr_key("a11y_board")))
+        } else {
+            let level = LEVEL.get().to_string();
+            let max = SPEED_LEVELS.to_string();
+            let speed = i18n::fill(
+                i18n::tr_key("a11y_speed"),
+                &[("level", &level), ("max", &max)],
+            );
+            describe::set_alt(Some(&speed))
+        };
+        log::if_err(TAG, amended);
     }
 
     /// Leave the round (from any in-game screen) back to the title.
@@ -138,6 +159,7 @@ mod plugin {
         let (w, h) = BODY_SIZE.get();
         let rendered = render::show_title(w, h, LEVEL.get(), BEST.get());
         SCREEN.set(Screen::Title);
+        describe_screen(false);
         rendered
     }
 
@@ -198,7 +220,9 @@ mod plugin {
                     log::warn(TAG, &alloc::format!("speed not saved: {:?}", e));
                 }
                 let (w, _h) = BODY_SIZE.get();
-                render::update_title_info(w, LEVEL.get(), BEST.get())
+                let rendered = render::update_title_info(w, LEVEL.get(), BEST.get());
+                describe_screen(false);
+                rendered
             }
             _ => Ok(()),
         }
@@ -259,6 +283,13 @@ mod plugin {
         let (w, h) = BODY_SIZE.get();
         let rendered = render::show_game_over(w, h, score, BEST.get(), NEW_BEST.get());
         SCREEN.set(Screen::GameOver);
+        let key = if NEW_BEST.get() {
+            "a11y_game_over_best"
+        } else {
+            "a11y_game_over"
+        };
+        let said = i18n::fill(i18n::tr_key(key), &[("score", &score.to_string())]);
+        log::if_err(TAG, describe::announce(&said));
         rendered
     }
 
@@ -306,6 +337,7 @@ mod plugin {
         render::create_sprites()?;
         render::show_title(w, h, level, BEST.get())?;
         SCREEN.set(Screen::Title);
+        describe_screen(false);
         Ok(())
     }
 

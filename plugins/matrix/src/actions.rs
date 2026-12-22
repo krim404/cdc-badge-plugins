@@ -19,6 +19,7 @@ pub const CTX_CREATE: u32 = 4; // create a brand-new room
 pub const CTX_ACCEPT: u32 = 5; // accept a room invitation (join)
 pub const CTX_REJECT: u32 = 6; // reject a room invitation (leave)
 pub const CTX_INVITE: u32 = 7; // invite a user to the currently open room
+pub const CTX_SYNC: u32 = 8; // sync the room list now
 
 // Join / create / delete room.
 pub const ACT_NEW_ROOM_DONE: u32 = 20; // T9 room id/alias/@user confirmed -> join/DM

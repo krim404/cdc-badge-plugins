@@ -1,7 +1,12 @@
 import { SerialLink } from "./webserial.js";
-import { uploadPlugin, authenticate } from "./chunk-protocol.js";
+import { uploadPlugin, authenticate, readVersion } from "./chunk-protocol.js";
+import { apiLevelSupported } from "./api-level.js";
 
 const link = new SerialLink();
+// { firmware, apiLevel } of the connected badge (readVersion); null while none is connected.
+let badge = null;
+// { plugin, row } of every rendered catalog entry.
+let catalogRows = [];
 const logEl = document.getElementById("log");
 const connectBtn = document.getElementById("connectBtn");
 const connStatusEl = document.getElementById("connStatus");
@@ -113,6 +118,34 @@ function setConnStatus(text, cls) {
   connStatusEl.style.display = "block";
 }
 
+// Shows `text` in the row's note with status class `cls`; hides the note if `text` is null.
+function setRowNote(row, text, cls) {
+  const note = row.querySelector(".plugin-note");
+  note.textContent = text ?? "";
+  note.className = `plugin-note status ${cls}`;
+  note.style.display = text ? "block" : "none";
+}
+
+// Why the connected badge cannot run `plugin`; null if it can or no badge is connected.
+function compatProblem(plugin) {
+  if (!badge) return null;
+  if (!badge.apiLevel) {
+    return "This badge does not report its plugin API level; update its firmware.";
+  }
+  if (apiLevelSupported(plugin.host_api_level_min, badge.apiLevel)) return null;
+  return `Needs badge firmware with plugin API ${plugin.host_api_level_min}; this badge has ${badge.apiLevel}.`;
+}
+
+// Marks every catalog entry the connected badge cannot run and disables its install.
+function applyCompatibility() {
+  for (const { plugin, row } of catalogRows) {
+    const problem = compatProblem(plugin);
+    row.querySelector("button.install").disabled = problem !== null;
+    if (problem) row.querySelector(".plugin-perms").style.display = "none";
+    setRowNote(row, problem, "warn");
+  }
+}
+
 function hex(buffer) {
   return Array.from(new Uint8Array(buffer), (b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -148,6 +181,7 @@ async function loadCatalog() {
 
 function renderCatalog(catalog) {
   while (catalogEl.firstChild) catalogEl.removeChild(catalogEl.firstChild);
+  catalogRows = [];
 
   if (!catalog.plugins || catalog.plugins.length === 0) {
     const note = document.createElement("p");
@@ -188,9 +222,15 @@ function renderCatalog(catalog) {
     perms.className = "plugin-perms";
     perms.style.display = "none";
 
+    const note = document.createElement("div");
+    note.className = "plugin-note";
+    note.setAttribute("role", "status");
+    note.style.display = "none";
+
     info.appendChild(name);
     info.appendChild(desc);
     info.appendChild(meta);
+    info.appendChild(note);
     info.appendChild(perms);
     info.appendChild(progress);
 
@@ -203,7 +243,9 @@ function renderCatalog(catalog) {
     row.appendChild(info);
     row.appendChild(installBtn);
     catalogEl.appendChild(row);
+    catalogRows.push({ plugin: p, row });
   }
+  applyCompatibility();
 }
 
 // Downloads and verifies the plugin's files, lists the permissions requested by
@@ -237,19 +279,21 @@ async function reviewPlugin(plugin, rowEl) {
   } catch (e) {
     log(`Install check failed: ${e.message}`);
   } finally {
-    installBtn.disabled = false;
+    installBtn.disabled = compatProblem(plugin) !== null;
   }
 }
 
 async function installPlugin(plugin, rowEl, { wasm, meta, lang }) {
-  if (!link.isConnected()) {
+  if (!badge) {
     setConnStatus("Connect to your badge first.", "err");
     return;
   }
+  if (compatProblem(plugin)) return;
   const installBtn = rowEl.querySelector("button.install");
   installBtn.disabled = true;
   installBtn.textContent = "Installing...";
   rowEl.querySelector(".plugin-perms").style.display = "none";
+  setRowNote(rowEl, null, "err");
   const progress = rowEl.querySelector(".progress");
   const bar = rowEl.querySelector(".progress-bar");
   progress.style.display = "block";
@@ -273,7 +317,10 @@ async function installPlugin(plugin, rowEl, { wasm, meta, lang }) {
     log(`Installed ${plugin.id}`);
     installBtn.textContent = "Installed";
   } catch (e) {
-    log(`Install failed: ${e.message}`);
+    const msg = `Install of ${plugin.name} failed: ${e.message}`;
+    log(msg);
+    setRowNote(rowEl, msg, "err");
+    setConnStatus(msg, "err");
     installBtn.disabled = false;
     installBtn.textContent = "Install";
   } finally {
@@ -286,14 +333,24 @@ connectBtn.addEventListener("click", async () => {
     if (link.isConnected()) {
       try { await link.writeLine("LOGOUT"); } catch {}
       await link.disconnect();
+      badge = null;
+      applyCompatibility();
       connectBtn.textContent = "Connect via Serial";
       setConnStatus("Disconnected", "info");
       return;
     }
     await link.connect();
     connectBtn.textContent = "Disconnect";
-    setConnStatus("Connected to badge", "ok");
     log("Serial connected");
+    badge = await readVersion(link);
+    applyCompatibility();
+    if (badge.apiLevel) {
+      log(`Badge firmware ${badge.firmware}, plugin API ${badge.apiLevel}`);
+      setConnStatus(`Connected to badge (firmware ${badge.firmware}, plugin API ${badge.apiLevel})`, "ok");
+    } else {
+      log("Badge did not report its plugin API level");
+      setConnStatus("Connected, but the badge does not report its plugin API level; update its firmware.", "err");
+    }
   } catch (e) {
     setConnStatus(`Connect failed: ${e.message}`, "err");
     log(`Connect failed: ${e.message}`);

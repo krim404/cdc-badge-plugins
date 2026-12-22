@@ -1,9 +1,9 @@
 {
   "id": "canvas_demo",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": "krim",
   "icon_bitmap": "1E0075806A80D540AAC0D540ABFF56016A011E010231027902FD0201020103FF",
-  "host_api_level_min": "0.9",
+  "host_api_level_min": "0.9.3",
   "linear_memory_kb": 192,
   "i18n": {
     "default_language": "en",
@@ -15,7 +15,52 @@
         "en": "Steps through canvas primitives, bitmaps, CP437 symbols, shades, elements, host-driven tweens, sprites, z-order layers and a frame sequence. Y next, N exit."
       }
     },
-    "strings": {}
+    "strings": {
+      "a11y_page_0": {
+        "en": "Graphic: one of each drawing primitive with its label: pixel, line, rectangle, circle, triangle and rounded rectangle.",
+        "de": "Grafik: je ein Zeichenelement mit Beschriftung: Pixel, Linie, Rechteck, Kreis, Dreieck und abgerundetes Rechteck."
+      },
+      "a11y_page_1": {
+        "en": "Graphic: a small scene drawn from the primitives.",
+        "de": "Grafik: eine kleine Szene aus den Zeichenelementen."
+      },
+      "a11y_page_2": {
+        "en": "Graphic: hand-drawn 1-bit bitmaps.",
+        "de": "Grafik: von Hand gezeichnete 1-Bit-Bitmaps."
+      },
+      "a11y_page_3": {
+        "en": "The built-in CP437 symbol glyphs, drawn as text.",
+        "de": "Die eingebauten CP437-Symbole, als Text gezeichnet."
+      },
+      "a11y_page_4": {
+        "en": "Graphic: grey shades drawn as dithered fills in rectangles, circles and triangles.",
+        "de": "Grafik: Grautöne als gerasterte Flächen in Rechtecken, Kreisen und Dreiecken."
+      },
+      "a11y_page_5": {
+        "en": "Animation: a bouncing ball, a wrapping sprite, a blinking label and a counter.",
+        "de": "Animation: ein springender Ball, ein umlaufendes Sprite, eine blinkende Beschriftung und ein Zähler."
+      },
+      "a11y_page_6": {
+        "en": "Animation: the same slide with three easing curves side by side, and a staggered entrance.",
+        "de": "Animation: dieselbe Bewegung mit drei Kurven nebeneinander und ein gestaffelter Auftritt."
+      },
+      "a11y_page_7": {
+        "en": "Animation: an icon cycler moving across the screen and a ghost floating over a grey background.",
+        "de": "Animation: ein wechselndes Symbol, das über den Bildschirm läuft, und ein Geist über grauem Hintergrund."
+      },
+      "a11y_page_8": {
+        "en": "Animation: a runner passing in front of one obstacle and behind another, a blinking tag and a counter.",
+        "de": "Animation: ein Läufer vor einem Hindernis und hinter einem anderen, ein blinkendes Schild und ein Zähler."
+      },
+      "a11y_page_9": {
+        "en": "Animation: a scrolling text, a sprite in four orientations, scaling, a spinner and a white wipe bar.",
+        "de": "Animation: ein Lauftext, ein Sprite in vier Ausrichtungen, Skalierung, ein Ladekreisel und ein weißer Wischbalken."
+      },
+      "a11y_page_10": {
+        "en": "Animation: a pulsing circle played as a frame sequence.",
+        "de": "Animation: ein pulsierender Kreis als Bildfolge."
+      }
+    }
   },
   "capabilities": {},
   "prerequisites": {}

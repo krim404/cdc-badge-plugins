@@ -13,32 +13,7 @@ pub trait Tr {
     fn tr(&self, key: &str) -> String;
 }
 
-/// \brief Replace each `{name}` of `tpl` in one pass with its value from `args`; substituted values are never expanded again.
-pub fn fill(tpl: &str, args: &[(&str, &str)]) -> String {
-    let mut out = String::new();
-    let mut rest = tpl;
-    while let Some(open) = rest.find('{') {
-        out.push_str(&rest[..open]);
-        let tail = &rest[open + 1..];
-        let hit = tail.find('}').and_then(|close| {
-            args.iter()
-                .find(|(name, _)| *name == &tail[..close])
-                .map(|(_, value)| (close, *value))
-        });
-        match hit {
-            Some((close, value)) => {
-                out.push_str(value);
-                rest = &tail[close + 1..];
-            }
-            None => {
-                out.push('{');
-                rest = tail;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
+pub use cdc_badge_plugin::i18n::fill;
 
 /// \brief `HH:MM` with two digits each.
 pub fn fmt_hhmm(t: &LocalDateTime) -> String {
@@ -104,16 +79,6 @@ mod tests {
         let t = to_local(1_798_452_000, 3600);
         assert_eq!(fmt_day(&DE, &t), "Mo 28.12.");
         assert_eq!(fmt_day(&EN, &t), "Mon 12/28");
-    }
-
-    #[test]
-    fn fill_placeholders() {
-        assert_eq!(fill("in {n} min", &[("n", "48")]), "in 48 min");
-    }
-
-    #[test]
-    fn fill_does_not_expand_values() {
-        assert_eq!(fill("{a} {b}", &[("a", "{b}"), ("b", "x")]), "{b} x");
     }
 
     #[test]

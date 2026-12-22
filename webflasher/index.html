@@ -71,6 +71,7 @@
     .status.ok { background: rgba(63, 185, 80, 0.15); color: var(--success); }
     .status.err { background: rgba(248, 81, 73, 0.15); color: var(--error); }
     .status.info { background: rgba(88, 166, 255, 0.15); color: var(--accent); }
+    .status.warn { background: rgba(210, 153, 34, 0.15); color: var(--warning); }
     .progress { width: 100%; height: 0.4rem; background: var(--border); border-radius: 0.2rem; overflow: hidden; margin-top: 0.5rem; }
     .progress-bar { height: 100%; background: var(--accent); width: 0%; transition: width 0.2s; }
     .log {
@@ -98,7 +99,7 @@
     <div class="card">
       <h2>1. Connect</h2>
       <p style="color:var(--text-muted); margin-bottom: 0.75rem;">
-        Make sure your badge is flashed with a firmware that supports the plugin manager (host API <code>0.9</code>+).
+        Each plugin needs a minimum plugin API level of the badge firmware. After you connect, the installer reads the badge's level with <code>VERSION</code> and marks the plugins this badge cannot run.
       </p>
       <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
         <button id="connectBtn">Connect via Serial</button>

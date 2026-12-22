@@ -7,7 +7,9 @@
       "empty": "Suche...",
       "disabled": "Bluetooth ist aus",
       "type_pub": "öffentlich",
-      "type_rnd": "zufällig"
+      "type_rnd": "zufällig",
+      "a11y_live": "in Reichweite",
+      "a11y_stale": "länger nicht gesehen"
     }
   }
 }

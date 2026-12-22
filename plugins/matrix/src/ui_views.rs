@@ -40,19 +40,22 @@ pub fn render_room_list(rooms: &[Room], configured: bool) -> Result<()> {
             let r = &rooms[i];
             // Pending invitations stand out first; then unread; then mark direct
             // chats with a person (smiley) so they read as a user, not a room;
-            // else mark encrypted.
-            let icon = if r.invited {
-                ui::UI_ICON_ALERT
+            // else mark encrypted. Speech output names the mark.
+            let (icon, alt) = if r.invited {
+                (ui::UI_ICON_ALERT, Some("invited"))
             } else if r.unread {
-                ui::UI_ICON_INVERSE_BULLET
+                (ui::UI_ICON_INVERSE_BULLET, Some("a11y_unread"))
             } else if r.is_dm {
-                ui::UI_ICON_SUCCESS
+                (ui::UI_ICON_SUCCESS, Some("a11y_direct"))
             } else if r.encrypted {
-                ui::UI_ICON_CIRCLE
+                (ui::UI_ICON_CIRCLE, Some("a11y_encrypted"))
             } else {
-                ui::UI_ICON_NONE
+                (ui::UI_ICON_NONE, None)
             };
             b = b.item(printable(&r.name), i as u32, icon);
+            if let Some(key) = alt {
+                b = b.alt(i18n::tr_key(key));
+            }
         }
     }
     b.replace()?;
@@ -60,7 +63,8 @@ pub fn render_room_list(rooms: &[Room], configured: bool) -> Result<()> {
 }
 
 /// Open the `[3]` context menu. For a pending invitation it offers accept /
-/// reject; otherwise join / new room / delete. System is always present.
+/// reject; otherwise join / new room / delete. Sync and System are always
+/// present.
 pub fn open_room_menu(invited: bool) -> Result<()> {
     let mut b = ui::ContextMenuBuilder::new(i18n::tr_meta("name")).on_select(ACT_ROOM_CTX_PICK);
     if invited {
@@ -73,7 +77,8 @@ pub fn open_room_menu(invited: bool) -> Result<()> {
             .item(i18n::tr_key("menu_create"), CTX_CREATE, ui::UI_ICON_PLAY)
             .item(i18n::tr_key("menu_delete"), CTX_DELETE, ui::UI_ICON_REMOVE);
     }
-    b.item(i18n::tr_key("menu_system"), CTX_SYSTEM, ui::UI_ICON_TASK)
+    b.item(i18n::tr_key("menu_sync"), CTX_SYNC, ui::UI_ICON_TASK)
+        .item(i18n::tr_key("menu_system"), CTX_SYSTEM, ui::UI_ICON_TASK)
         .push()
 }
 

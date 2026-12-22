@@ -13,7 +13,7 @@ extern crate alloc;
 
 use alloc::{format, string::String, vec::Vec};
 use cdc_badge_plugin::{
-    ble, fs, i18n, log, plugin_main, time,
+    ble, describe, fs, i18n, log, plugin_main, time,
     ui::{self, ListBuilder},
     PluginCell, Result,
 };
@@ -72,6 +72,8 @@ struct Row {
     addr: [u8; 6],
     label: String,
     icon: u8,
+    /// i18n key of what speech output says for `icon`.
+    alt: &'static str,
 }
 
 /// \brief Scan loop and view flags.
@@ -132,12 +134,20 @@ fn printable(name: &str) -> String {
         .collect()
 }
 
-fn icon_for(d: &Device) -> u8 {
+/// \brief Icon of the row of `d`, live or stale, and the i18n key of what
+///        speech output says for it.
+fn state_of(d: &Device) -> (u8, &'static str) {
     if d.is_stale() {
-        ui::UI_ICON_CIRCLE
+        (ui::UI_ICON_CIRCLE, "a11y_stale")
     } else {
-        ui::UI_ICON_INVERSE_CIRCLE
+        (ui::UI_ICON_INVERSE_CIRCLE, "a11y_live")
     }
+}
+
+/// \brief Tell speech output what the icon of `row`, edited in place at
+///        `index`, shows.
+fn say_state(index: usize, row: &Row) -> Result<()> {
+    describe::item_alt(index as u16, i18n::tr_key(row.alt))
 }
 
 // --- Scan handling --------------------------------------------------------
@@ -203,10 +213,14 @@ fn build_desired() -> Vec<Row> {
     DEVICES
         .borrow()
         .iter()
-        .map(|d| Row {
-            addr: d.addr,
-            label: make_label(d),
-            icon: icon_for(d),
+        .map(|d| {
+            let (icon, alt) = state_of(d);
+            Row {
+                addr: d.addr,
+                label: make_label(d),
+                icon,
+                alt,
+            }
         })
         .collect()
 }
@@ -233,7 +247,7 @@ fn edit_rows(order: &mut Vec<Row>, desired: Vec<Row>) -> Result<()> {
         }
         let mut lb = ListBuilder::new(i18n::tr_meta("name")).on_select(ACT_SELECT);
         for d in &desired {
-            lb = lb.item(&d.label, 0, d.icon);
+            lb = lb.item(&d.label, 0, d.icon).alt(i18n::tr_key(d.alt));
         }
         lb.replace()?;
         *order = desired;
@@ -255,17 +269,20 @@ fn edit_rows(order: &mut Vec<Row>, desired: Vec<Row>) -> Result<()> {
             None => {
                 ui::insert_list_item(i as u16, &d.label, 0, d.icon)?;
                 order.insert(i, d.clone());
+                say_state(i, d)?;
             }
             Some(j) if j != i => {
                 ui::remove_list_item(j as u16)?;
                 order.remove(j);
                 ui::insert_list_item(i as u16, &d.label, 0, d.icon)?;
                 order.insert(i, d.clone());
+                say_state(i, d)?;
             }
             Some(_) => {
                 if order[i].label != d.label || order[i].icon != d.icon {
                     ui::update_list_item(i as u16, &d.label, 0, d.icon)?;
                     order[i] = d.clone();
+                    say_state(i, d)?;
                 }
             }
         }

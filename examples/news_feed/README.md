@@ -12,9 +12,10 @@ in NVS and editable on the badge.
   decoded, control characters are dropped.
 - Y on a headline: show the full title and the summary in an info view
   (handy when the list view truncates long titles).
-- Menu key on the list: open a T9 editor **pre-filled with the current
-  URL**. Confirming saves the new URL to NVS and re-fetches; an empty
-  input leaves the stored value untouched.
+- Menu key on the list: a menu with **Reload** (fetch the feed again) and
+  **Feed URL**, a T9 editor **pre-filled with the current URL**.
+  Confirming saves the new URL to NVS and re-fetches; an empty input
+  leaves the stored value untouched.
 
 ## Capabilities used
 

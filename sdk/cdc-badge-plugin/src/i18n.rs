@@ -120,3 +120,33 @@ pub fn tr_meta(field: &str) -> &'static str {
 pub fn tr_core(key: &str) -> &'static str {
     lookup(Table::Core, key)
 }
+
+/// \brief A translated template with each `{name}` replaced in one pass by
+///        its value from `args`, e.g. `fill("Speed {n} of {max}", ..)`.
+///        Substituted values are never expanded again; an unknown `{name}`
+///        stays.
+pub fn fill(tpl: &str, args: &[(&str, &str)]) -> String {
+    let mut out = String::new();
+    let mut rest = tpl;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let tail = &rest[open + 1..];
+        let hit = tail.find('}').and_then(|close| {
+            args.iter()
+                .find(|(name, _)| *name == &tail[..close])
+                .map(|(_, value)| (close, *value))
+        });
+        match hit {
+            Some((close, value)) => {
+                out.push_str(value);
+                rest = &tail[close + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}

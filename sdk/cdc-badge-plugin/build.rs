@@ -29,7 +29,7 @@ const STRUCTS: &[(&str, &str)] = &[
 ];
 
 /// Constant name prefixes whose values the SDK uses as `u8`.
-const U8_PREFIXES: &[&str] = &["UI_ICON_", "LOG_LEVEL_"];
+const U8_PREFIXES: &[&str] = &["UI_ICON_", "LOG_LEVEL_", "UI_DESC_"];
 
 /// Pragma that puts every header function into the import module `cdc`, the
 /// module of the generated `extern` block.

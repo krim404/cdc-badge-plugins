@@ -155,10 +155,11 @@ fn now_marker(p: &mut dyn Painter, x: i16) {
 }
 
 /// \brief Day timeline bar: hour labels, "My day" blocks, conflicts, baseline, ticks, now marker.
-pub fn timeline(p: &mut dyn Painter, d: &TimelineData) {
+/// \return The number of "My day" blocks and of conflicts drawn.
+pub fn timeline(p: &mut dyn Painter, d: &TimelineData) -> (usize, usize) {
     let (w0, w1) = (d.w0, d.w1);
     if w1 <= w0 {
-        return;
+        return (0, 0);
     }
     let first_tick = w0 + (-(w0 + i64::from(d.offset_s))).rem_euclid(SECS_PER_HOUR);
     let mut t = first_tick;
@@ -209,6 +210,7 @@ pub fn timeline(p: &mut dyn Painter, d: &TimelineData) {
     if let Some(n) = d.now.filter(|n| (w0..=w1).contains(n)) {
         now_marker(p, x_of(n, w0, w1));
     }
+    (visible.len(), conflicts.len())
 }
 
 /// \brief Footer bar with one line of text and an optional right-aligned `right` text.

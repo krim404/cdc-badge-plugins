@@ -303,6 +303,26 @@ fn list_symbols() {
     assert!(r.texts().contains(&"*".into()));
 }
 
+#[test]
+fn alt_names_the_symbols_and_the_timeline() {
+    let f = ctx_fav_alarm_friends();
+    let alt = |s: &Screen| super::render(s, &f.cx(), &mut Recorder::default());
+    let named = alt(&day_screen()).unwrap_or_default();
+    for word in ["favorite", "alarm set", "My day:"] {
+        assert!(named.contains(word), "{named:?} lacks {word:?}");
+    }
+    let Screen::Day(mut st) = day_screen() else {
+        unreachable!()
+    };
+    let first = alt(&Screen::Day(st.clone()));
+    st.sel += 1;
+    assert_ne!(
+        alt(&Screen::Day(st)),
+        first,
+        "scrolling names the selected event"
+    );
+}
+
 /// \brief Records every key it is asked for.
 struct RecordingTr(RefCell<Vec<String>>);
 

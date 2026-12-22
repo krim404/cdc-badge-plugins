@@ -1,6 +1,6 @@
 {
   "id": "news_feed",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "krim",
   "icon_bitmap": "0000FFFF8001BFFD8001BEFDAA01B6FDAA01BEFD80019555800195558001FFFF",
   "host_api_level_min": "0.9",
@@ -16,7 +16,8 @@
       "fetch_failed":  { "en": "(fetch failed)" },
       "no_entries":    { "en": "(no entries)" },
       "feed_url":      { "en": "Feed URL" },
-      "hint_main":     { "en": "[Y] Read [1] Reload [3] URL [N] Back" }
+      "menu_reload":   { "en": "Reload" },
+      "hint_main":     { "en": "[Y] Read [3] Menu [N] Back" }
     }
   },
   "capabilities": {

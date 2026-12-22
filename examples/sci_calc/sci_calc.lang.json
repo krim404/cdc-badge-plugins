@@ -26,7 +26,11 @@
       "err_overflow": "Überlauf",
       "saved": "Gespeichert:",
       "empty": "Kein Verlauf",
-      "hint": "langY:Menü lang9:Clr langN:Ende"
+      "hint": "langY:Menü lang9:Clr langN:Ende",
+      "a11y_deg": "Grad",
+      "a11y_rad": "Bogenmaß",
+      "a11y_mem": "Speicher belegt",
+      "a11y_pending": "offener Operator {op}"
     }
   }
 }

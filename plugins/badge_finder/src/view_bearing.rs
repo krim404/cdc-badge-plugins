@@ -188,10 +188,8 @@ pub fn render<P: Painter + ?Sized>(d: &BearingData, tr: &dyn Tr, p: &mut P) {
     );
 
     let (current, best) = match d.step {
-        Step::Collecting { slot, .. } => (Some(slot), None),
-        Step::Turn { slot } => (Some(slot + 1), None),
         Step::Done => (None, d.result.map(|(s, _)| s)),
-        _ => (None, None),
+        step => (step.marked_slot(), None),
     };
     p.bitmap(MARGIN, ROSE_Y, &rose(d.measured, current, best));
 
@@ -263,12 +261,23 @@ pub fn render<P: Painter + ?Sized>(d: &BearingData, tr: &dyn Tr, p: &mut P) {
     footer(p, tr.tr(hint));
 }
 
+/// \brief Alt text of the bearing screen: the sector the rose marks.
+pub fn sector_alt(slot: usize, tr: &dyn Tr) -> String {
+    fill(tr.tr("a11y_sector"), tr.tr(direction_key(slot)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::gfx::Recorder;
     use crate::strings::test_support::KeyTr;
     use crate::view_seek::tests::assert_frame_ok;
+
+    #[test]
+    fn sector_alt_names_the_marked_direction() {
+        assert_eq!(sector_alt(0, &KeyTr), "dir_ahead");
+        assert_eq!(sector_alt(3, &KeyTr), "dir_behind_right");
+    }
 
     #[test]
     fn sectors_clockwise_from_ahead() {

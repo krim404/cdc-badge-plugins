@@ -22,7 +22,8 @@ use cdc_badge_plugin::event::{self, Subscription};
 use cdc_badge_plugin::key_access::{self, Algo, Key, SignOutcome, Source};
 use cdc_badge_plugin::socket::TcpStream;
 use cdc_badge_plugin::{
-    canvas, cmd, i18n, lifecycle, log, nvs, plugin_main, qr, time, ui, Error, PluginCell, Result,
+    canvas, cmd, describe, i18n, lifecycle, log, nvs, plugin_main, qr, time, ui, Error, PluginCell,
+    Result,
 };
 use zeroize::Zeroizing;
 
@@ -711,7 +712,35 @@ fn show_key(index: usize) -> Result<()> {
         let text: String = chunk.iter().collect();
         canvas::draw_text(x as i16, (row as u16 * CHAR_H) as i16, &text)?;
     }
-    canvas::commit(false)
+    canvas::commit(false)?;
+    describe_key_view();
+    Ok(())
+}
+
+/// Characters per spelled group of a fingerprint for speech output.
+const SPELL_GROUP: u8 = 4;
+
+/// \brief Speech output: has the plugin's top view spell each `(label,
+///        value)` where it shows it. Without speech output or with another
+///        view on top it changes nothing.
+fn describe_top(values: &[(&str, &str)]) {
+    let amended = describe::amend(|edit| {
+        for (label, value) in values {
+            edit.spell_shown(value, label, SPELL_GROUP, describe::Spell::Text)?;
+        }
+        Ok(())
+    });
+    log::if_err(TAG, amended);
+}
+
+/// \brief Speech output reads the key view as one alt text in place of the
+///        key's QR code and text.
+fn describe_key_view() {
+    let amended = describe::amend(|edit| {
+        edit.remove(describe::Part::Text)?;
+        edit.alt(tr("a11y_key_qr"))
+    });
+    log::if_err(TAG, amended);
 }
 
 // ---- Connection -------------------------------------------------------------
@@ -993,26 +1022,26 @@ fn on_session_event(c: &mut Conn, ev: SessionEvent) {
                 HostKeyStatus::Known => c.session.answer_hostkey(true),
                 HostKeyStatus::Changed(old) => {
                     c.session.answer_hostkey(false);
+                    let old_text = known_hosts::fingerprint_text(&old);
+                    let new_text = known_hosts::fingerprint_text(&fp);
                     let body = format!(
-                        "{}\n{} {}\n{} {}",
+                        "{}\n{} {old_text}\n{} {new_text}",
                         tr("key_changed_body"),
                         tr("key_old"),
-                        known_hosts::fingerprint_text(&old),
                         tr("key_new"),
-                        known_hosts::fingerprint_text(&fp)
                     );
                     log::if_err(TAG, ui::push_info(tr("key_changed_title"), body));
+                    describe_top(&[(tr("key_old"), &old_text), (tr("key_new"), &new_text)]);
                     close(c, tr("key_changed_title").to_string());
                 }
                 HostKeyStatus::Unknown => {
                     c.pending_fp = Some(fp);
-                    let text = format!(
-                        "{}\n{algo}\n{}",
-                        tr("trust"),
-                        known_hosts::fingerprint_text(&fp)
-                    );
+                    let fp_text = known_hosts::fingerprint_text(&fp);
+                    let text = format!("{}\n{algo}\n{fp_text}", tr("trust"));
                     if let Err(e) = ui::push_confirm(text, ui::UI_ICON_ALERT, ACT_HOSTKEY_CONFIRM) {
                         close(c, refused_text(e));
+                    } else {
+                        describe_top(&[(tr("a11y_fingerprint"), &fp_text)]);
                     }
                 }
             }

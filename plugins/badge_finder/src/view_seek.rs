@@ -12,7 +12,8 @@ use crate::widgets::{
     strength_bar_width, tag, tag_width, trend_icon, HEADER_H, MARGIN, SEG_MAX_H, TREND_ICON,
 };
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
+use cdc_badge_plugin::describe;
 use cdc_badge_plugin::msg::SendFailure;
 
 /// Bottom of the strength bar.
@@ -93,6 +94,21 @@ pub fn level_key(l: Level) -> &'static str {
         Level::Far => "lvl_far",
         Level::NoSignal => "lvl_none",
     }
+}
+
+/// \brief Alt text of the seek screen: the strength bar out of 100 and the
+///        trend icon in words.
+pub fn seek_alt(score: Option<u8>, trend: Trend, tr: &dyn Tr) -> String {
+    let Some(score) = score else {
+        return String::from(tr.tr(level_key(Level::NoSignal)));
+    };
+    let strength = fill(tr.tr("a11y_strength"), &score.to_string());
+    let trend = tr.tr(match trend {
+        Trend::Warmer => "a11y_warmer",
+        Trend::Colder => "a11y_colder",
+        Trend::Steady => "a11y_steady",
+    });
+    describe::words(&[strength.as_str(), trend])
 }
 
 /// \brief i18n key of the toast for a request that was not delivered.
@@ -422,5 +438,12 @@ pub mod tests {
         assert_eq!(failure_key(SendFailure::Disconnected), "req_unreachable");
         assert_eq!(failure_key(SendFailure::PeerSending), "req_retry");
         assert_eq!(failure_key(SendFailure::Other(9)), "req_failed");
+    }
+
+    #[test]
+    fn seek_alt_reads_strength_and_trend_or_no_signal() {
+        assert_eq!(seek_alt(Some(42), Trend::Warmer, &KeyTr), "42, a11y_warmer");
+        assert_eq!(seek_alt(Some(0), Trend::Steady, &KeyTr), "0, a11y_steady");
+        assert_eq!(seek_alt(None, Trend::Colder, &KeyTr), "lvl_none");
     }
 }

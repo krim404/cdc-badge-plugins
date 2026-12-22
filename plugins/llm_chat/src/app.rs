@@ -737,12 +737,12 @@ fn load_models(cfg: &Config) -> Result<()> {
     }
     let mut b = ui::ListBuilder::new(tr("models_title")).on_select(ACT_MODEL_PICK);
     for (i, m) in models.iter().enumerate() {
-        let icon = if *m == cfg.model {
-            ui::UI_ICON_SUCCESS
+        b = if *m == cfg.model {
+            b.item(m, i as u32, ui::UI_ICON_SUCCESS)
+                .alt(tr("a11y_current"))
         } else {
-            ui::UI_ICON_NONE
+            b.item(m, i as u32, ui::UI_ICON_NONE)
         };
-        b = b.item(m, i as u32, icon);
     }
     b = b.item(tr("model_manual"), ITEM_MODEL_MANUAL, ui::UI_ICON_NOTES);
     *MODELS.borrow_mut() = models;

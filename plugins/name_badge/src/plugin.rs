@@ -6,7 +6,7 @@ use crate::engine;
 use crate::namefit;
 use alloc::string::String;
 use cdc_badge_plugin::PluginCell;
-use cdc_badge_plugin::{canvas, display, i18n, log, nvs, plugin_main, ui, Result};
+use cdc_badge_plugin::{canvas, describe, display, i18n, log, nvs, plugin_main, ui, Result};
 
 plugin_main!();
 
@@ -54,8 +54,19 @@ fn apply_name(name: String) -> Result<()> {
         name
     };
     namefit::CTX.set(namefit::build_context(&shown)?);
+    describe_name(&shown);
     *namefit::NAME.borrow_mut() = shown;
     Ok(())
+}
+
+/// \brief Speech output reads the screen as the plugin name and `name`,
+///        whatever the current effect draws.
+fn describe_name(name: &str) {
+    let amended = describe::amend(|edit| {
+        edit.replace(describe::Part::Title, i18n::tr_meta("name"))?;
+        edit.replace(describe::Part::Text, name)
+    });
+    log::if_err(TAG, amended);
 }
 
 #[no_mangle]

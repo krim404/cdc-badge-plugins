@@ -13,7 +13,7 @@ mod myday;
 mod render_tests;
 mod start;
 
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::core::civil::{local_to_utc, to_local};
@@ -24,6 +24,7 @@ use crate::i18n::{fill, fmt_day, fmt_day_time, fmt_hhmm, Tr};
 use crate::model::Model;
 use crate::schedule::model::{Event, Schedule};
 use crate::schedule::query::{self, Day};
+use cdc_badge_plugin::describe;
 use layout::*;
 
 const KEY_PAGE_UP: u8 = 1;
@@ -500,12 +501,71 @@ fn fit(tpl: &str, args: &[(&str, &str)], flex: (&str, &str), max_px: i16, font: 
     truncate(&fill(tpl, &all), max_px, font)
 }
 
-/// \brief Timeline bar of a congress day with its "My day" events.
-fn timeline_of(p: &mut dyn Painter, cx: &Cx, day: Option<Day>) {
-    let Some((w0, w1, mine)) = day.and_then(|d| cx.data.timeline(&d, cx.offset_s)) else {
-        return;
+/// \brief Whether event `e` runs now.
+fn running(cx: &Cx, e: &Event) -> bool {
+    cx.now.is_some_and(|now| e.start <= now && now < e.end)
+}
+
+/// \brief What a drawn screen shows only as graphics.
+#[derive(Default)]
+pub(super) struct Graphics {
+    /// Event whose symbols the screen shows: the selected one of a day, the next one of "My day", the shown one
+    /// of a detail.
+    pub event: Option<usize>,
+    /// "My day" blocks and conflicts the timeline shows.
+    pub timeline: Option<(usize, usize)>,
+}
+
+/// \brief Alt text for speech output of what a screen shows only as graphics: the selected event of a day with
+///        its time, title and whether it runs, the symbols of the event in `g`, then the "My day" timeline. A
+///        changed alt text is announced after a key, so scrolling a day reads the selected event. `None` for a
+///        screen without such graphics.
+fn alt(s: &Screen, cx: &Cx, g: &Graphics) -> Option<String> {
+    // A day list names its selected event first, with time and title.
+    let (fav, selected) = match s {
+        Screen::Day(_) => (true, true),
+        Screen::MyDay(_) => (false, false),
+        Screen::Detail(_) => (true, false),
+        _ => return None,
     };
-    widgets::timeline(
+    let sched = cx.data.schedule()?;
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(i) = g.event {
+        let e = sched.events.get(i)?;
+        if selected {
+            parts.push(alloc::format!("{} {}", hhmm(cx, e.start), e.title));
+            if running(cx, e) {
+                parts.push(cx.tr.tr("a11y_running"));
+            }
+        }
+        if fav && cx.data.mine(i) {
+            parts.push(cx.tr.tr("a11y_fav"));
+        }
+        if cx.data.alarm(i) {
+            parts.push(cx.tr.tr("a11y_alarm"));
+        }
+        let friends = cx.data.friends(i);
+        if friends > 0 {
+            parts.push(fill(
+                &cx.tr.tr("a11y_friends"),
+                &[("n", &friends.to_string())],
+            ));
+        }
+    }
+    if let Some((blocks, conflicts)) = g.timeline {
+        parts.push(fill(
+            &cx.tr.tr("a11y_timeline"),
+            &[("n", &blocks.to_string()), ("c", &conflicts.to_string())],
+        ));
+    }
+    (!parts.is_empty()).then(|| describe::words(&parts))
+}
+
+/// \brief Timeline bar of a congress day with its "My day" events.
+/// \return The number of "My day" blocks and of conflicts drawn; `None` without a timeline.
+fn timeline_of(p: &mut dyn Painter, cx: &Cx, day: Option<Day>) -> Option<(usize, usize)> {
+    let (w0, w1, mine) = day.and_then(|d| cx.data.timeline(&d, cx.offset_s))?;
+    Some(widgets::timeline(
         p,
         &TimelineData {
             w0,
@@ -514,7 +574,7 @@ fn timeline_of(p: &mut dyn Painter, cx: &Cx, day: Option<Day>) {
             offset_s: cx.offset_s,
             mine: &mine,
         },
-    );
+    ))
 }
 
 /// \brief Empty state that replaces the screen body: the screen's data is missing, or a sync is filling it.
@@ -541,7 +601,8 @@ fn empty_kind(s: &Screen, cx: &Cx) -> Option<EmptyKind> {
 
 /// \brief Draw the screen: title row, then the body of the view or of its empty state. While a sync runs the
 ///        title row shows it in place of the battery.
-pub fn render(s: &Screen, cx: &Cx, p: &mut dyn Painter) {
+/// \return The alt text of what the screen shows only as graphics, see [`alt`].
+pub fn render(s: &Screen, cx: &Cx, p: &mut dyn Painter) -> Option<String> {
     let left = header_text(s, cx);
     let syncing = cx.data.status.syncing.then(|| cx.tr.tr("header_syncing"));
     widgets::header(
@@ -555,16 +616,23 @@ pub fn render(s: &Screen, cx: &Cx, p: &mut dyn Painter) {
     );
     if let Some(k) = empty_kind(s, cx) {
         empty::render(k, cx, p);
-        return;
+        return None;
     }
-    match s {
-        Screen::Start(st) => start::render(st, cx, p),
+    let graphics = match s {
+        Screen::Start(st) => {
+            start::render(st, cx, p);
+            return None;
+        }
+        Screen::Info(st) => {
+            info::render(st, cx, p);
+            return None;
+        }
+        Screen::Empty(_) => return None,
         Screen::Day(st) => day::render(st, cx, p),
         Screen::MyDay(st) => myday::render(st, cx, p),
-        Screen::Info(st) => info::render(st, cx, p),
         Screen::Detail(st) => detail::render(st, cx, p),
-        Screen::Empty(_) => {}
-    }
+    };
+    alt(s, cx, &graphics)
 }
 
 #[cfg(test)]

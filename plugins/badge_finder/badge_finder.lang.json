@@ -85,6 +85,12 @@
       "hint_brg_abort": "[N] Abbrechen",
       "hint_brg_next": "[Y] Weiter [N] Abbrechen",
       "hint_brg_done": "[Y] Nochmal [N] Zurück",
+      "a11y_code": "Code",
+      "a11y_strength": "Signalstärke {} von 100",
+      "a11y_warmer": "wärmer",
+      "a11y_colder": "kälter",
+      "a11y_steady": "unverändert",
+      "a11y_sector": "Markierter Sektor: {}",
       "help_body": "Find me macht dein Badge auffindbar, bis du es beendest (N) oder das Plugin verlässt; Taste 0 schaltet die Beleuchtung aus und wieder an. Das ist öffentlich: Alle in der Nähe sehen deinen Namen und Code und können messen, wie nah sie sind.\n\nUm jemanden zu finden, wähle den Code unter \"Find me in der Nähe\" oder gib ihn ein. Dein Badge misst dann die Entfernung per WLAN (FTM). Ein Badge ohne Find me wird über sein Bluetooth-Signal gefunden; Taste 0 bittet es, Find me zu starten.\n\nDer Balken füllt sich, wenn du näher kommst; eine Flamme heißt wärmer, eine Schneeflocke kälter, = unverändert. Es werden keine Entfernungen angezeigt, nur wie nah du bist.\n\nPeilung (Taste 5): Halte das Badge vor die Brust und drehe dich in 8 Schritten zu 45° nach rechts. Dein Körper schirmt das Signal von hinten ab, die stärkste Richtung zeigt zum anderen Badge."
     }
   }

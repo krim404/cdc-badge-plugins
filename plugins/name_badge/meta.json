@@ -1,9 +1,9 @@
 {
   "id": "name_badge",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "krim",
   "icon_bitmap": "7FFEFFFFFABFF8BFFABFFABFFFFF800188099415A22381418081D5557FFE0000",
-  "host_api_level_min": "0.9",
+  "host_api_level_min": "0.9.3",
   "linear_memory_kb": 192,
   "i18n": {
     "default_language": "en",

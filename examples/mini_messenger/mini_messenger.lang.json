@@ -23,7 +23,8 @@
       "clear_confirm": "Alle Nachrichten löschen?",
       "cleared": "Postfach geleert",
       "save_failed": "Nachricht nicht gespeichert",
-      "paired": "gekoppelt"
+      "paired": "gekoppelt",
+      "a11y_unread": "ungelesen"
     }
   }
 }

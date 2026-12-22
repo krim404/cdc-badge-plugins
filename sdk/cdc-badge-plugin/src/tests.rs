@@ -5,7 +5,7 @@
 
 extern crate std;
 
-use crate::{canvas, ffi, http, i18n, key_access, msg, nvs, random, ui, Error};
+use crate::{canvas, describe, ffi, http, i18n, key_access, msg, nvs, random, ui, Error};
 use core::cell::{Cell, RefCell};
 use core::ffi::{c_char, c_int, CStr};
 use std::string::String;
@@ -85,11 +85,7 @@ extern "C" fn host_ui_push_t9_input(
     _action_id: u32,
 ) -> c_int {
     UI_CALLS.set(UI_CALLS.get() + 1);
-    let text = (!initial.is_null()).then(|| {
-        unsafe { CStr::from_ptr(initial) }
-            .to_string_lossy()
-            .into_owned()
-    });
+    let text = (!initial.is_null()).then(|| c_text(initial));
     T9_INITIAL.set(text);
     ffi::HOST_OK
 }
@@ -104,15 +100,16 @@ extern "C" fn host_ui_push_list(
 ) -> c_int {
     UI_CALLS.set(UI_CALLS.get() + 1);
     let items = unsafe { core::slice::from_raw_parts(items, usize::from(count)) };
-    let seen = items
-        .iter()
-        .map(|i| {
-            let label = unsafe { CStr::from_ptr(i.label) };
-            (label.to_string_lossy().into_owned(), i.item_id)
-        })
-        .collect();
+    let seen = items.iter().map(|i| (c_text(i.label), i.item_id)).collect();
     LIST_ITEMS.set(seen);
     ffi::HOST_OK
+}
+
+/// \brief The text of a C string from the SDK, lossy.
+fn c_text(text: *const c_char) -> String {
+    unsafe { CStr::from_ptr(text) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[no_mangle]
@@ -297,6 +294,27 @@ fn list_label_with_nul_is_cut_and_keeps_its_row() {
         (String::from("b"), 2)
     ];
     assert_eq!(LIST_ITEMS.take(), expected);
+}
+
+#[test]
+fn list_alts_follow_the_shown_list() {
+    ITEM_ALTS.with_borrow_mut(Vec::clear);
+    ui::ListBuilder::new("t")
+        .alt("ignored")
+        .item("a", 0, 0)
+        .item("b", 1, 0)
+        .alt("unread")
+        .item("c", 2, 0)
+        .alt("")
+        .push()
+        .unwrap();
+    ITEM_ALTS.with_borrow(|a| {
+        assert_eq!(a, &[(1, String::from("unread")), (2, String::new())]);
+    });
+    ITEM_ALTS.with_borrow_mut(Vec::clear);
+    let refused = ui::ListBuilder::new("t\0").item("a", 0, 0).alt("x");
+    assert_eq!(refused.push(), Err(Error::InvalidArg));
+    ITEM_ALTS.with_borrow(|a| assert!(a.is_empty()));
 }
 
 #[test]
@@ -697,4 +715,282 @@ fn ssh_blobs_follow_the_openssh_layouts() {
     let blob = ed.ssh_signature_blob(key_access::Algo::Ed25519);
     assert_eq!(blob.len(), 4 + 11 + 4 + 64);
     assert_eq!(&blob[4..15], b"ssh-ed25519");
+}
+
+std::thread_local! {
+    /// Body lines the `host_ui_desc_begin` stub records; `None` refuses the edit.
+    static DESC_LINES: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    /// `host_ui_desc_commit` calls.
+    static DESC_COMMITS: Cell<u32> = const { Cell::new(0) };
+    /// Amendments `host_ui_desc_amend` received: (part, index, op, text, label, group).
+    static DESC_AMENDS: RefCell<Vec<(u8, u16, u8, String, String, u8)>> = const { RefCell::new(Vec::new()) };
+}
+
+#[no_mangle]
+extern "C" fn host_ui_desc_begin() -> c_int {
+    DESC_AMENDS.with_borrow_mut(Vec::clear);
+    DESC_LINES.with_borrow(|lines| {
+        lines
+            .as_ref()
+            .map_or(ffi::HOST_ERR_NOT_FOUND, |l| l.len() as c_int)
+    })
+}
+
+#[no_mangle]
+extern "C" fn host_ui_desc_get(part: u8, index: u16, out: *mut c_char, cap: u32) -> c_int {
+    DESC_LINES.with_borrow(|lines| {
+        let text = match (part, lines) {
+            (ffi::UI_DESC_LINE, Some(l)) => l.get(usize::from(index)).cloned(),
+            (ffi::UI_DESC_TEXT, Some(l)) => {
+                Some(l.iter().map(|line| line.clone() + "\n").collect())
+            }
+            _ => None,
+        };
+        let Some(line) = text else {
+            return ffi::HOST_ERR_NOT_FOUND;
+        };
+        let n = line.len().min(cap as usize - 1);
+        unsafe {
+            core::ptr::copy_nonoverlapping(line.as_ptr(), out.cast(), n);
+            *out.add(n) = 0;
+        }
+        n as c_int
+    })
+}
+
+#[no_mangle]
+extern "C" fn host_ui_desc_amend(
+    part: u8,
+    index: u16,
+    op: u8,
+    text: *const c_char,
+    label: *const c_char,
+    group: u8,
+) -> c_int {
+    DESC_AMENDS.with_borrow_mut(|a| a.push((part, index, op, c_text(text), c_text(label), group)));
+    0
+}
+
+#[no_mangle]
+extern "C" fn host_ui_desc_commit() -> c_int {
+    DESC_COMMITS.set(DESC_COMMITS.get() + 1);
+    0
+}
+
+#[test]
+fn describe_amend_commits_only_after_the_closure_succeeds() {
+    set_desc_lines(&["a"]);
+    DESC_COMMITS.set(0);
+    assert_eq!(describe::amend(|edit| edit.alt("Board")), Ok(()));
+    assert_eq!(DESC_COMMITS.get(), 1);
+    assert_eq!(
+        describe::amend(|_| Err(Error::NoMemory)),
+        Err(Error::NoMemory)
+    );
+    assert_eq!(DESC_COMMITS.get(), 1);
+    DESC_LINES.with_borrow_mut(|l| *l = None);
+    assert_eq!(
+        describe::amend(|edit| edit.alt("Board")),
+        Err(Error::NotFound)
+    );
+    assert_eq!(DESC_COMMITS.get(), 1);
+}
+
+#[test]
+fn describe_amend_refuses_a_text_over_the_cap() {
+    set_desc_lines(&["a"]);
+    let longest = "a".repeat(describe::AMEND_TEXT_MAX);
+    let too_long = "a".repeat(describe::AMEND_TEXT_MAX + 1);
+    assert_eq!(describe::amend(|edit| edit.alt(longest.as_str())), Ok(()));
+    assert_eq!(describe::amend(|edit| edit.alt(too_long.as_str())), Err(Error::InvalidArg));
+    DESC_AMENDS.with_borrow(|a| assert!(a.is_empty()));
+}
+
+#[test]
+fn set_alt_amends_only_the_alt_text() {
+    set_desc_lines(&["a"]);
+    describe::set_alt(Some("Board")).unwrap();
+    let alt = (
+        ffi::UI_DESC_ALT,
+        0,
+        ffi::UI_DESC_REPLACE,
+        String::from("Board"),
+        String::new(),
+        0,
+    );
+    assert_eq!(DESC_AMENDS.with_borrow(Clone::clone), [alt]);
+    describe::set_alt(None).unwrap();
+    assert!(DESC_AMENDS.with_borrow(Vec::is_empty));
+}
+
+#[test]
+fn committed_commits_a_key_once_and_again_after_a_failure() {
+    let mut committed = describe::Committed::new();
+    let mut calls = 0;
+    let mut commit = |key: u8, ok: bool| {
+        committed.commit(key, |_| {
+            calls += 1;
+            if ok {
+                Ok(())
+            } else {
+                Err(Error::NotFound)
+            }
+        })
+    };
+    assert_eq!(commit(1, true), Ok(()));
+    assert_eq!(commit(1, true), Ok(()));
+    assert_eq!(commit(2, false), Err(Error::NotFound));
+    assert_eq!(commit(2, true), Ok(()));
+    assert_eq!(calls, 3);
+}
+
+#[test]
+fn words_joins_parts_for_speech() {
+    assert_eq!(describe::words(&["favorite", "on"]), "favorite, on");
+    assert_eq!(describe::words::<&str>(&[]), "");
+}
+
+std::thread_local! {
+    /// Texts `host_ui_announce` received.
+    static ANNOUNCED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Alt texts `host_ui_set_list_item_alt` received: (index, text).
+    static ITEM_ALTS: RefCell<Vec<(u16, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+#[no_mangle]
+extern "C" fn host_ui_announce(text: *const c_char) -> c_int {
+    ANNOUNCED.with_borrow_mut(|a| a.push(c_text(text)));
+    0
+}
+
+#[no_mangle]
+extern "C" fn host_ui_set_list_item_alt(index: u16, alt: *const c_char) -> c_int {
+    ITEM_ALTS.with_borrow_mut(|a| a.push((index, c_text(alt))));
+    0
+}
+
+#[test]
+fn describe_item_alt_passes_index_and_text() {
+    ITEM_ALTS.with_borrow_mut(Vec::clear);
+    assert_eq!(describe::item_alt(2, "unread"), Ok(()));
+    assert_eq!(describe::item_alt(0, ""), Ok(()));
+    assert_eq!(describe::item_alt(1, "a\0b"), Err(Error::InvalidArg));
+    let too_long = "a".repeat(describe::ITEM_ALT_MAX + 1);
+    assert_eq!(describe::item_alt(1, &too_long), Err(Error::InvalidArg));
+    ITEM_ALTS.with_borrow(|a| {
+        assert_eq!(a, &[(2, String::from("unread")), (0, String::new())]);
+    });
+}
+
+fn set_desc_lines(lines: &[&str]) {
+    DESC_LINES.with_borrow_mut(|l| *l = Some(lines.iter().map(|s| String::from(*s)).collect()));
+}
+
+#[test]
+fn describe_get_maps_a_missing_part_to_none() {
+    set_desc_lines(&["Account", "123 456"]);
+    let edit = describe::begin().unwrap();
+    assert_eq!(edit.lines(), 2);
+    assert_eq!(
+        edit.get(describe::Part::Line(1)),
+        Ok(Some(String::from("123 456")))
+    );
+    assert_eq!(edit.get(describe::Part::Line(2)), Ok(None));
+    assert_eq!(edit.get(describe::Part::Title), Ok(None));
+}
+
+#[test]
+fn describe_spell_passes_the_part_as_shown_and_hex_mode() {
+    set_desc_lines(&["a"]);
+    let mut edit = describe::begin().unwrap();
+    edit.spell(
+        describe::Part::Line(0),
+        None,
+        "Code",
+        3,
+        describe::Spell::Hex,
+    )
+    .unwrap();
+    edit.alt("QR code").unwrap();
+    edit.commit().unwrap();
+    let amends = DESC_AMENDS.with_borrow(Clone::clone);
+    assert_eq!(
+        amends[0],
+        (
+            ffi::UI_DESC_LINE,
+            0,
+            ffi::UI_DESC_SPELL_HEX,
+            String::new(),
+            String::from("Code"),
+            3
+        )
+    );
+    assert_eq!(
+        amends[1],
+        (
+            ffi::UI_DESC_ALT,
+            0,
+            ffi::UI_DESC_REPLACE,
+            String::from("QR code"),
+            String::new(),
+            0
+        )
+    );
+}
+
+#[test]
+fn describe_spell_shown_spells_a_wrapped_value_once() {
+    set_desc_lines(&["Unknown host", "Key SHA256:abcdef", "ghijkl", "Trust it?"]);
+    let mut edit = describe::begin().unwrap();
+    assert_eq!(
+        edit.spell_shown(
+            "SHA256:abcdefghijkl",
+            "Fingerprint",
+            0,
+            describe::Spell::Text
+        ),
+        Ok(true)
+    );
+    let amends = DESC_AMENDS.with_borrow(Clone::clone);
+    assert_eq!(amends.len(), 2);
+    assert_eq!(amends[0].0, ffi::UI_DESC_LINE);
+    assert_eq!((amends[0].1, amends[0].2), (1, ffi::UI_DESC_SPELL));
+    assert_eq!(amends[0].3, "SHA256:abcdefghijkl");
+    assert_eq!((amends[1].1, amends[1].2), (2, ffi::UI_DESC_DROP));
+    assert_eq!(
+        edit.spell_shown("zzzz", "", 0, describe::Spell::Text),
+        Ok(false)
+    );
+
+    set_desc_lines(&["ssh-ed25519", "AAAA", "comment"]);
+    let mut edit = describe::begin().unwrap();
+    let key = "ssh-ed25519 AAAA comment";
+    assert_eq!(
+        edit.spell_shown(key, "Key", 4, describe::Spell::Text),
+        Ok(true)
+    );
+    let ops: Vec<(u16, u8)> = DESC_AMENDS.with_borrow(|a| a.iter().map(|a| (a.1, a.2)).collect());
+    let (spell, drop) = (ffi::UI_DESC_SPELL, ffi::UI_DESC_DROP);
+    assert_eq!(ops, [(0, spell), (1, drop), (2, drop)]);
+}
+
+#[test]
+fn announce_refuses_empty_nul_and_long_text_before_the_host() {
+    ANNOUNCED.with_borrow_mut(Vec::clear);
+    let longest = "x".repeat(describe::ANNOUNCE_MAX);
+    assert_eq!(describe::announce(&longest), Ok(()));
+    for refused in [String::new(), String::from("a\0b"), longest.clone() + "x"] {
+        assert_eq!(describe::announce(&refused), Err(Error::InvalidArg));
+    }
+    ANNOUNCED.with_borrow(|a| assert_eq!(a, &[longest]));
+}
+
+#[test]
+fn fill_placeholders() {
+    assert_eq!(i18n::fill("in {n} min", &[("n", "48")]), "in 48 min");
+}
+
+#[test]
+fn fill_does_not_expand_values() {
+    assert_eq!(i18n::fill("{a} {b}", &[("a", "{b}"), ("b", "x")]), "{b} x");
 }

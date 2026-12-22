@@ -59,7 +59,8 @@
       "slider_temp": "Temperatur (0 = Standard, 8 = 0.7)",
       "reset_confirm": "Alle Chats, Einstellungen und den API-Key löschen?",
       "reset_done": "Zurückgesetzt",
-      "reset_failed": "Zurücksetzen unvollständig - erneut versuchen"
+      "reset_failed": "Zurücksetzen unvollständig - erneut versuchen",
+      "a11y_current": "aktuell"
     }
   }
 }

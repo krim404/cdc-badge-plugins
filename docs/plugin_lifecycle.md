@@ -8,10 +8,12 @@ load → init → prerequisites → on_enter → [running] → on_exit → relea
 
 - `plugin_required_api_major()` - returns `HOST_API_LEVEL_MAJOR`
 - `plugin_required_api_minor()` - returns `HOST_API_LEVEL_MINOR`
+- `plugin_required_api_patch()` - optional, returns `HOST_API_LEVEL_PATCH`; 0
+  without it
 
-The host reads both at load and refuses a plugin whose major differs from the
-firmware's or whose minor is above it, and one whose exports are missing or
-have the wrong type.
+The host reads them at load and refuses a plugin whose major differs from the
+firmware's or whose (minor, patch) is above it, and one whose required exports
+are missing or whose exports have the wrong type.
 - `plugin_init()` - called once after the WASM instance is created
 - `plugin_deinit()` - called once before the WASM instance is destroyed
 - `plugin_on_enter()` - called when the user opens the plugin

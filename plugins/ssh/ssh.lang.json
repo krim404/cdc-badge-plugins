@@ -47,6 +47,8 @@
       "badge_keys": "Badge-Schlüssel",
       "no_keys": "Kein SSH-Schlüssel auf dem Badge",
       "hint_key": "N Zurück",
+      "a11y_fingerprint": "Fingerabdruck",
+      "a11y_key_qr": "Öffentlicher Schlüssel, als QR-Code",
       "prompt_login": "Anmelden mit",
       "login_password": "Passwort",
       "key_missing": "Schlüssel nicht mehr auf dem Badge",

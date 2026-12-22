@@ -9,14 +9,21 @@ parameters and return semantics.
 ## API Level
 
 The current level constants and packed value live in
-[`sdk/host_api.h`](../sdk/host_api.h) (`HOST_API_LEVEL_MAJOR/MINOR/STR`). A
-plugin declares the minimum it needs in `meta.json`:
+[`sdk/host_api.h`](../sdk/host_api.h) (`HOST_API_LEVEL_MAJOR/MINOR/PATCH/STR`,
+currently 0.9.3). A plugin declares the minimum it needs in `meta.json` as
+`MAJOR.MINOR` or `MAJOR.MINOR.PATCH` (a missing patch is 0):
 
 ```json
-"host_api_level_min": "0.9"
+"host_api_level_min": "0.9.3"
 ```
 
-The host loads the plugin only if `plugin_major == host_major && plugin_minor <= host_minor`. A plugin with a lower minor loads unchanged; the permission page before its first start warns that it targets an older level. Pre-1.0, treat any minor bump as potentially breaking - rebuild your plugin against the new SDK.
+The host loads the plugin only if `plugin_major == host_major` and
+`(plugin_minor, plugin_patch) <= (host_minor, host_patch)`, minor first; the
+refusal names the full level, e.g. "needs host API 0.9.4". The module's exports
+`plugin_required_api_major`, `_minor` and the optional `_patch` (0 without it)
+are checked the same way; the SDK's `plugin_main!` emits all three. A plugin
+that uses a function of a patch level declares that level: the speech output
+description (`host_ui_desc_*`, `host_ui_announce`, `host_ui_set_list_item_alt`) needs 0.9.3. A plugin with a lower level loads unchanged; the permission page before its first start warns that it targets an older level. Pre-1.0, treat any minor bump as potentially breaking - rebuild your plugin against the new SDK.
 
 ## Function families
 
@@ -36,6 +43,7 @@ The host loads the plugin only if `plugin_major == host_major && plugin_minor <=
 - **vFAT files** - private folder `/vfat/data/<id>/` (`host_fs_*`, `vfat` capability), within the [storage limits](capabilities.md#storage-limits)
 - **UI** - push pre-built views (toast, list, confirm, T9 input, ...); `host_ui_view_image` (PNG/JPEG, at most 512 KiB) and `host_ui_view_markdown` (first 64 KiB shown) need no capability, `host_fs_view_image` and `host_fs_view_markdown` show a file of the plugin folder (`vfat`), `host_browser_open` opens a URL in the badge browser (`http`). Markdown links follow the [link rule](capabilities.md#display-rules). `host_ui_set_count(count)` (Rust `ui::set_count`) sets the count bubble of the plugin on its favorite tile of the unlocked screen and in the plugin list ("99+" above 99, 0 hides it); the firmware keeps the count across unloads and restarts and removes it on uninstall. `host_ui_push_icon_picker(title, preselect, action_id)` (Rust `ui::push_icon_picker`) lets the user pick a built-in icon: on Y it fires `action_id` with `idx` = the icon id and `user_data = 1` (the id is also readable via `host_ui_consume_input_int`), on N with `user_data = 0`; the view pops itself first. `host_ui_icon_id(name)` (Rust `ui::icon_id`) returns the id of a built-in icon by its [manifest icon name](manifest_schema.md) (`"sun"`, `"glyph:03"`), or `HOST_ERR_NOT_FOUND`. Icon ids 0x001 to 0x0FF are CP437 glyphs, `HOST_ICON_BITMAP_BASE` (0x100) and up the 16x16 bitmap icons. All three need firmware 0.9.1 and newer; a plugin that imports one does not load on 0.9.0
 - **Canvas** - plugin-drawn view (`host_view_canvas_*`): draw primitives, inline widgets, and named elements (`host_view_canvas_elem_begin/end/set_offset/move/show/remove`) that group draw calls so they can be moved, hidden or removed per frame for animations without rebuilding the display list; frame sequences (`host_frames_set/play/skip/stop/state`) play up to 16 1-bpp frames as a flip-book paced and refreshed by the firmware, with `EVENT_FRAMES_DONE` at the final frame; `host_view_canvas_draw_icon(x, y, icon_id)` (Rust `canvas::draw_icon`; firmware 0.9.1 and newer, a plugin that imports it does not load on 0.9.0) draws a built-in 16x16 icon in the current ink. No capability.
+- **Speech output description** - with speech output on, the firmware describes every plugin view without any call: standard views by their own description, a canvas and low-level drawing by the text drawn on it (for `host_display_*` the text drawn up to `host_display_flush`). Only where that is not enough (a secret or code to read character by character, a graphic without text, a layout the drawn text does not explain): `host_ui_desc_begin()` records the default description of the plugin's top view or modal and returns its number of body lines, `host_ui_desc_get(part, index, out, cap)` reads `UI_DESC_TITLE`, `_VALUE`, `_TEXT`, `_LINE` (from 0) or `_KEYS`, `host_ui_desc_amend(part, index, op, text, label, group)` changes a part (`UI_DESC_REPLACE`, `_DROP`, `_SPELL`, `_SPELL_HEX`; `UI_DESC_ALT` adds an alt text after the body; a commit that changes it after a key announces it as the focus, e.g. the selected entry of a canvas list) and `host_ui_desc_commit()` binds the amendments to the view: they apply to what the view shows each time it is described, until the next commit for it or until it leaves the view stack. `host_ui_announce(text)` announces an event, at most once per second (`HOST_UI_ANNOUNCE_INTERVAL_MS`) and 160 bytes (`HOST_UI_ANNOUNCE_MAX`). A list entry reads what its icon says: the firmware names the icons with a meaning (`UI_ICON_HEART` favorite, `UI_ICON_ERROR` error, `UI_ICON_ALERT` warning, `*` active, a crossed-out icon disabled) and keeps every other icon silent; `host_ui_set_list_item_alt(index, text)` sets the text of row `index` of the plugin's top list instead ("unread"), `""` says nothing. `host_ui_update_list_item` and `host_ui_insert_list_item` start a row with the firmware's text, so set it after them. State markers in drawn text and labels read as words (`[x]` checked, `[ ]` unchecked, `[ON]` on, `[OFF]` off, `[SUSP]` suspended, `[--]` inactive, `[FAIL]` error, the CP437 check mark installed). Every call needs one of the plugin's own views or modals on top, or the image or Markdown viewer it opened (`HOST_ERR_NOT_FOUND` otherwise); a system view is never read or amended. Pass text from the plugin's i18n table; secrets go out only spelled. Rust: `describe`. Host API level 0.9.3: declare `"host_api_level_min": "0.9.3"`. No capability.
 - **Low-level GFX** - opt-in via capability
 - **I18n** - manifest-based lookups, runtime registration
 - **EventBus** - subscribe, publish module events

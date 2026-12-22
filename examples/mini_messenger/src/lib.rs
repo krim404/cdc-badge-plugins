@@ -352,12 +352,12 @@ fn show_inbox(replace: bool) -> Result<()> {
         for i in list_order(&inbox) {
             let m = &inbox[i];
             // Filled box for unread, empty circle for read: tellable apart on e-paper.
-            let icon = if m.read {
-                ui::UI_ICON_CIRCLE
+            b = if m.read {
+                b.item(m.label(), i as u32, ui::UI_ICON_CIRCLE)
             } else {
-                ui::UI_ICON_INVERSE_BULLET
+                b.item(m.label(), i as u32, ui::UI_ICON_INVERSE_BULLET)
+                    .alt(i18n::tr_key("a11y_unread"))
             };
-            b = b.item(m.label(), i as u32, icon);
         }
     }
     if replace {

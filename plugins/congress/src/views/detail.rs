@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::layout::*;
-use super::{fit, hhmm, room_of, timeline_of, Cx, DetailState, LINES_ALL};
+use super::{fit, hhmm, room_of, timeline_of, Cx, DetailState, Graphics, LINES_ALL};
 use crate::gfx::paint::Painter;
 use crate::gfx::text::{wrap, Font};
 use crate::gfx::widgets::{footer, scrollbar, symbols, symbols_width};
@@ -97,12 +97,12 @@ fn conflict_box(p: &mut dyn Painter, cx: &Cx, s: &Schedule, y: i16, j: usize) {
 }
 
 /// \brief Title, meta line with symbols, conflict box, description and the key footer.
-pub fn render(st: &DetailState, cx: &Cx, p: &mut dyn Painter) {
+pub(super) fn render(st: &DetailState, cx: &Cx, p: &mut dyn Painter) -> Graphics {
     let Some(s) = cx.data.schedule().filter(|s| st.event < s.events.len()) else {
-        return;
+        return Graphics::default();
     };
     let i = st.event;
-    timeline_of(p, cx, Some(query::day_of(s.events[i].start, cx.offset_s)));
+    let timeline = timeline_of(p, cx, Some(query::day_of(s.events[i].start, cx.offset_s)));
     let b = blocks(cx, s, i);
     for (n, line) in b.title.iter().enumerate() {
         p.text(
@@ -148,4 +148,8 @@ pub fn render(st: &DetailState, cx: &Cx, p: &mut dyn Painter) {
     let h = visible as i16 * SMALL_PITCH;
     scrollbar(p, SCROLLBAR_X, b.desc_y, h, st.scroll, visible, lines.len());
     footer(p, &cx.tr.tr("hint_detail"), None);
+    Graphics {
+        event: Some(i),
+        timeline,
+    }
 }

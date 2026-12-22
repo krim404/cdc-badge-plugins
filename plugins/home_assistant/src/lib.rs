@@ -17,7 +17,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use cdc_badge_plugin::{
-    canvas, http, i18n, log, nvs, plugin_main, rmem, ui, Error, PluginCell, Result,
+    canvas, describe, http, i18n, log, nvs, plugin_main, rmem, ui, Error, PluginCell, Result,
 };
 use serde::Deserialize;
 use serde_json::Number;
@@ -189,16 +189,17 @@ impl Domain {
         }
     }
 
-    fn state_glyph(self, state: &str) -> char {
+    /// \brief The glyph that shows `state` in front of a label, and the i18n
+    ///        key of what speech output says for it.
+    fn state_mark(self, state: &str) -> (char, &'static str) {
         match self {
-            Domain::Scene | Domain::Script | Domain::Automation => '>',
-            _ if state == "unavailable" || state == "unknown" => '!',
-            _ if state == "on" => '*',
-            _ if state == "off" => 'o',
-            _ if state == "open" => '*',
-            _ if state == "closed" => 'o',
-            _ if state == "?" => '?',
-            _ => '?',
+            Domain::Scene | Domain::Script | Domain::Automation => ('>', "a11y_runnable"),
+            _ if state == "unavailable" || state == "unknown" => ('!', "a11y_unavailable"),
+            _ if state == "on" => ('*', "a11y_on"),
+            _ if state == "off" => ('o', "a11y_off"),
+            _ if state == "open" => ('*', "a11y_open"),
+            _ if state == "closed" => ('o', "a11y_closed"),
+            _ => ('?', "a11y_unknown"),
         }
     }
 }
@@ -271,15 +272,46 @@ impl Entity {
                 format!("* {} ({}%)", self.name, self.brightness_pct)
             }
             Domain::Cover => {
-                let glyph = self.domain.state_glyph(&self.state);
+                let (glyph, _) = self.domain.state_mark(&self.state);
                 format!("{} {} ({}%)", glyph, self.name, self.position)
             }
             _ => {
-                let glyph = self.domain.state_glyph(&self.state);
+                let (glyph, _) = self.domain.state_mark(&self.state);
                 format!("{} {}", glyph, self.name)
             }
         };
         s
+    }
+
+    /// \brief What speech output says for the marks of the row of this
+    ///        entity: favorite when `fav`, then the state its glyph shows.
+    ///        Sensors show their state as text and get no state word.
+    fn row_alt(&self, fav: bool) -> String {
+        let mut words: Vec<&str> = Vec::new();
+        if fav {
+            words.push(i18n::tr_key("a11y_fav"));
+        }
+        if !matches!(self.domain, Domain::Sensor | Domain::BinarySensor) {
+            words.push(i18n::tr_key(self.domain.state_mark(&self.state).1));
+        }
+        describe::words(&words)
+    }
+
+    /// \brief `builder` with the row of this entity added under `item_id`,
+    ///        marked as a favorite when `fav`.
+    fn add_row(&self, builder: ui::ListBuilder, item_id: u32, fav: bool) -> ui::ListBuilder {
+        let icon = if fav {
+            ui::UI_ICON_HEART
+        } else {
+            self.domain.icon()
+        };
+        let builder = builder.item(self.label(), item_id, icon);
+        let alt = self.row_alt(fav);
+        if alt.is_empty() {
+            builder
+        } else {
+            builder.alt(&alt)
+        }
     }
 }
 
@@ -339,6 +371,9 @@ static WIZARD: PluginCell<WizardState> = PluginCell::new(WizardState::new());
 static SELECTED: PluginCell<Option<Entity>> = PluginCell::new(None);
 static PENDING_REMOVE: PluginCell<Option<usize>> = PluginCell::new(None);
 static CLIMATE: PluginCell<Option<ClimateState>> = PluginCell::new(None);
+/// Alt text of the climate view, which [`climate_open`] pushes anew.
+static CLIMATE_ALT: PluginCell<describe::Committed<Option<String>>> =
+    PluginCell::new(describe::Committed::new());
 /// The favorites in `FAVS` are the stored ones; saving is refused otherwise.
 static FAVS_LOADED: PluginCell<bool> = PluginCell::new(false);
 /// The server refused `/api/template` to the stored token.
@@ -956,7 +991,7 @@ fn home_redraw_only() -> Result<()> {
         .on_select(ACT_HOME_SELECT)
         .on_menu(ACT_HOME_MENU);
     for (i, e) in ENTITIES.borrow().iter().enumerate() {
-        builder = builder.item(e.label(), i as u32, e.domain.icon());
+        builder = e.add_row(builder, i as u32, false);
     }
     builder.replace()?;
     ui::set_footer(i18n::tr_key("hint_home"))
@@ -1112,13 +1147,7 @@ fn browse_render() -> Result<()> {
         .on_menu(ACT_BROWSE_MENU);
     for &idx in b.visible.iter() {
         let e = &b.all[idx as usize];
-        let label = e.label();
-        let icon = if favs_contains(&e.id) {
-            ui::UI_ICON_HEART
-        } else {
-            e.domain.icon()
-        };
-        builder = builder.item(&label, idx, icon);
+        builder = e.add_row(builder, idx, favs_contains(&e.id));
     }
     builder.push()?;
     let footer = format!("{}  {}", suffix, i18n::tr_key("hint_browse"));
@@ -1446,6 +1475,7 @@ fn climate_open(e: &Entity) -> Result<()> {
     let target_tenths = st.target_tenths;
 
     canvas::push(&e.name, ACT_CLIMATE_KEY, ACT_CLIMATE_WIDGET)?;
+    *CLIMATE_ALT.borrow_mut() = describe::Committed::new();
     canvas::add_slider(
         W_CLIMATE_SLIDER,
         st.min_temp_tenths,
@@ -1533,8 +1563,21 @@ fn climate_render() -> Result<()> {
         canvas::draw_text(2, fan_y, &label)?;
     }
 
+    let active_mode = i18n::fill(
+        i18n::tr_key("a11y_mode"),
+        &[("mode", mode_label(&st.pending_mode))],
+    );
     drop(st_ref);
-    canvas::commit(false)
+    canvas::commit(false)?;
+    describe_climate(active_mode);
+    Ok(())
+}
+
+/// \brief Speech output reads the active mode, which the climate view shows
+///        only as an inverted button, as alt text.
+fn describe_climate(active_mode: String) {
+    let committed = CLIMATE_ALT.borrow_mut().set_alt(Some(active_mode));
+    log::if_err(TAG, committed);
 }
 
 fn mode_label(mode: &str) -> &str {

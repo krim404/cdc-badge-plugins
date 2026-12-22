@@ -34,7 +34,7 @@ use alloc::vec::Vec;
 //   - `nvs` reads/writes persistent key/value pairs,
 //   - `plugin_main` macro for the FFI plumbing,
 //   - `ui` builds list views, modals and the T9 input dialog.
-use cdc_badge_plugin::{event, http, i18n, log, nvs, plugin_main, ui, PluginCell};
+use cdc_badge_plugin::{http, i18n, log, nvs, plugin_main, ui, PluginCell};
 
 // FFI plumbing. Always exactly once.
 plugin_main!();
@@ -72,16 +72,13 @@ const FEED_MAX_BYTES: usize = 64 * 1024;
 // single `plugin_on_action` entry point can tell them apart later.
 // Named constants beat magic numbers in any non-trivial plugin.
 const ACTION_VIEW_TITLE: u32 = 1; // user opened one of the headlines
-const ACTION_EDIT_URL: u32 = 2; // user pressed the menu key
+const ACTION_LIST_MENU: u32 = 2; // user pressed the menu key on the list
 const ACTION_EDIT_URL_DONE: u32 = 3; // T9 dialog confirmed/cancelled
-const ACTION_KEY_EVENT: u32 = 4; // key press dispatched via event bus
-const ACTION_LIST_HIDE: u32 = 5; // headline list covered by another view
-const ACTION_LIST_SHOW: u32 = 6; // headline list visible again
+const ACTION_MENU_PICK: u32 = 4; // user chose an entry of the list menu
 
-// ASCII for the digit keys; user_data of plugin_on_action carries the key
-// code when fired via the KEY_PRESSED event subscription (idx is the event
-// ordinal, 0 for KEY_PRESSED).
-const KEY_RELOAD: u32 = b'1' as u32;
+// Item ids of the list menu; `user_data` of ACTION_MENU_PICK carries them.
+const MENU_RELOAD: u32 = 1;
+const MENU_EDIT_URL: u32 = 2;
 
 // ---------------------------------------------------------------------
 // Plugin-wide mutable state.
@@ -103,17 +100,6 @@ struct Entry {
 
 static HEADLINES: PluginCell<Vec<Entry>> = PluginCell::new(Vec::new());
 static CURRENT_URL: PluginCell<String> = PluginCell::new(String::new());
-// True while the T9 URL editor is open. The KEY_PRESSED subscription keeps
-// firing while any view is on top (the host publishes key events even when
-// the view consumes the key), so the reload hotkey must stand down until
-// the editor closes - otherwise pressing '1' inside the editor re-fetches
-// and pushes a fresh list over the T9 dialog.
-static EDITING_URL: PluginCell<bool> = PluginCell::new(false);
-// True while another view (an opened headline) covers the list; the reload
-// hotkey is ignored until the list is visible again.
-static LIST_COVERED: PluginCell<bool> = PluginCell::new(false);
-/// Key-press subscription of the open view; dropping it unsubscribes.
-static KEY_EVENTS: PluginCell<Option<event::Subscription>> = PluginCell::new(None);
 
 /// \brief Read the user-configured feed URL from NVS, or fall back to the
 ///        hardcoded Golem default.
@@ -356,10 +342,10 @@ fn fetch_and_render() -> cdc_badge_plugin::Result<()> {
     // Start a list view. `.on_select(...)` says "when the user picks an
     // item, fire this action ID". `.on_menu(...)` says "when the user
     // presses the menu key on this list, fire this *other* action ID";
-    // that is how we hook up the URL editor.
+    // that is how we hook up the list menu (reload, URL editor).
     let mut builder = ui::ListBuilder::new(i18n::tr_meta("name"))
         .on_select(ACTION_VIEW_TITLE)
-        .on_menu(ACTION_EDIT_URL);
+        .on_menu(ACTION_LIST_MENU);
 
     // Three cases: titles present, empty feed, fetch failure. The `match`
     // makes it impossible to accidentally render the wrong UI for one of
@@ -380,8 +366,8 @@ fn fetch_and_render() -> cdc_badge_plugin::Result<()> {
         }
         Err(reason) => {
             // Fetch failed at some stage; show an error row in the list.
-            // We keep the list so the menu key (URL editor) remains
-            // reachable.
+            // We keep the list so the menu key (reload, URL editor)
+            // remains reachable.
             builder = builder.item(i18n::tr_key("fetch_failed"), 0, ui::UI_ICON_ERROR);
             log::error(TAG, reason);
         }
@@ -389,11 +375,8 @@ fn fetch_and_render() -> cdc_badge_plugin::Result<()> {
 
     // Finalise the list view. `replace` swaps our previous list in place
     // (a reload must not stack a new screen each time) and falls back to a
-    // plain push on the first render. The lifecycle hooks go to the view on
-    // top, so they are set right after the list is in place.
+    // plain push on the first render.
     builder.replace()?;
-    ui::set_view_lifecycle(ACTION_LIST_HIDE, ACTION_LIST_SHOW)?;
-    *LIST_COVERED.borrow_mut() = false;
 
     // The footer is the small hint line at the bottom. It is a great
     // place to remind the user about the menu key shortcut.
@@ -434,34 +417,26 @@ pub extern "C" fn plugin_deinit() -> i32 {
 // this example keeps things linear to stay readable.
 #[no_mangle]
 pub extern "C" fn plugin_on_enter() -> i32 {
-    // A failed subscription only disables the reload hotkey; the list
-    // still renders.
-    match event::Subscription::new(event::KEY_PRESSED, ACTION_KEY_EVENT) {
-        Ok(sub) => *KEY_EVENTS.borrow_mut() = Some(sub),
-        Err(e) => log::warn(TAG, &format!("key subscription failed: {:?}", e)),
-    }
     log::if_err(TAG, fetch_and_render());
     0
 }
 
 /// \brief Lifecycle hook fired when the user leaves the plugin view.
 ///
-/// Ends the key-press subscription and clears cached headlines and the
-/// current URL so a re-enter starts fresh.
+/// Clears cached headlines and the current URL so a re-enter starts fresh.
 /// \return `0` on success.
 //
 // Clearing on exit keeps RAM usage tight and guarantees that the user
 // always sees a fresh fetch when they re-enter the plugin.
 #[no_mangle]
 pub extern "C" fn plugin_on_exit() -> i32 {
-    KEY_EVENTS.borrow_mut().take();
     HEADLINES.borrow_mut().clear();
     CURRENT_URL.borrow_mut().clear();
     0
 }
 
 /// \brief Dispatch one action; `plugin_on_action` logs a returned error.
-fn handle_action(action_id: u32, idx: u32, user_data: u32) -> cdc_badge_plugin::Result<()> {
+fn handle_action(action_id: u32, _idx: u32, user_data: u32) -> cdc_badge_plugin::Result<()> {
     match action_id {
         ACTION_VIEW_TITLE => {
             // `user_data` is the item id: the headline's index in HEADLINES.
@@ -477,13 +452,21 @@ fn handle_action(action_id: u32, idx: u32, user_data: u32) -> cdc_badge_plugin::
                 ui::push_info(title, &body)?;
             }
         }
-        ACTION_EDIT_URL => {
-            // User pressed the menu key. Open the T9 text editor with
-            // the current URL prefilled, capped at `URL_MAX_LEN` chars.
-            // The last argument is the action ID we want fired when
-            // the dialog closes.
-            // The hotkeys stand down only once the editor is really open:
-            // a failed push never fires ACTION_EDIT_URL_DONE.
+        ACTION_LIST_MENU => {
+            // User pressed the menu key on the list. A context menu pops
+            // up over it; the chosen entry's item id arrives in
+            // `user_data` of ACTION_MENU_PICK.
+            ui::ContextMenuBuilder::new(i18n::tr_meta("name"))
+                .on_select(ACTION_MENU_PICK)
+                .item(i18n::tr_key("menu_reload"), MENU_RELOAD, ui::UI_ICON_NONE)
+                .item(i18n::tr_key("feed_url"), MENU_EDIT_URL, ui::UI_ICON_NONE)
+                .push()?;
+        }
+        ACTION_MENU_PICK if user_data == MENU_RELOAD => fetch_and_render()?,
+        ACTION_MENU_PICK if user_data == MENU_EDIT_URL => {
+            // Open the T9 text editor with the current URL prefilled,
+            // capped at `URL_MAX_LEN` chars. The last argument is the
+            // action ID we want fired when the dialog closes.
             let initial = CURRENT_URL.borrow().clone();
             ui::push_t9_input(
                 i18n::tr_key("feed_url"),
@@ -491,21 +474,8 @@ fn handle_action(action_id: u32, idx: u32, user_data: u32) -> cdc_badge_plugin::
                 URL_MAX_LEN,
                 ACTION_EDIT_URL_DONE,
             )?;
-            *EDITING_URL.borrow_mut() = true;
         }
-        ACTION_KEY_EVENT => {
-            // KEY_PRESSED dispatched from EventBus: `idx` is the event
-            // type (always 0 here), `user_data` is the ASCII key code.
-            let _ = idx;
-            if user_data == KEY_RELOAD && !*EDITING_URL.borrow() && !*LIST_COVERED.borrow() {
-                fetch_and_render()?;
-            }
-        }
-        ACTION_LIST_HIDE => *LIST_COVERED.borrow_mut() = true,
-        ACTION_LIST_SHOW => *LIST_COVERED.borrow_mut() = false,
         ACTION_EDIT_URL_DONE => {
-            // The editor closed (confirm or cancel) - re-arm the hotkeys.
-            *EDITING_URL.borrow_mut() = false;
             // The T9 closed. `user_data == 1` marks a confirm, `0` a cancel;
             // only persist on confirm. Either way we re-fetch below.
             if user_data == 1 {
@@ -535,14 +505,12 @@ fn handle_action(action_id: u32, idx: u32, user_data: u32) -> cdc_badge_plugin::
     Ok(())
 }
 
-/// \brief Action dispatch for list selects, menu key and T9 confirm.
+/// \brief Action dispatch for list selects, the list menu and T9 confirm.
 /// \param action_id Identifier set when pushing the originating view.
-/// \param idx       For list selects: row index. For a KEY_PRESSED event:
-///                  the event ordinal. For a T9 confirm: the entered text
-///                  length (0 on cancel).
-/// \param user_data For list selects: item id. For a KEY_PRESSED event: the
-///                  ASCII key code. For a T9 result: 1 on confirm, 0 on
-///                  cancel.
+/// \param idx       For list selects: row index. For a T9 confirm: the
+///                  entered text length (0 on cancel).
+/// \param user_data For list selects and menu picks: item id. For a T9
+///                  result: 1 on confirm, 0 on cancel.
 /// \return `0` on success.
 //
 // `plugin_on_action` is the single entry point for *all* user input. We

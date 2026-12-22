@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use super::day::event_row;
 use super::layout::*;
-use super::{day_at, hhmm, my_day_list, room_of, timeline_of, Cx, MyDayState};
+use super::{day_at, hhmm, my_day_list, room_of, timeline_of, Cx, Graphics, MyDayState};
 use crate::core::civil::{SECS_PER_DAY, SECS_PER_HOUR, SECS_PER_MIN};
 use crate::gfx::paint::Painter;
 use crate::gfx::text::{truncate, Font};
@@ -90,14 +90,17 @@ fn next_block(p: &mut dyn Painter, cx: &Cx, s: &Schedule, i: usize) {
 }
 
 /// \brief Next item block, a rule, the following items and a count of the hidden ones.
-pub fn render(st: &MyDayState, cx: &Cx, p: &mut dyn Painter) {
-    let Some(s) = cx.data.schedule() else { return };
-    if let Some(d) = day_at(cx, st.day) {
-        timeline_of(p, cx, Some(d));
-    }
+pub(super) fn render(st: &MyDayState, cx: &Cx, p: &mut dyn Painter) -> Graphics {
+    let Some(s) = cx.data.schedule() else {
+        return Graphics::default();
+    };
+    let timeline = timeline_of(p, cx, day_at(cx, st.day));
     let items = items(cx, st.day);
     let Some((&first, rest)) = items.split_first() else {
-        return;
+        return Graphics {
+            event: None,
+            timeline,
+        };
     };
     next_block(p, cx, s, first);
     rule(p, 0, MY_RULE_Y, SCREEN_W);
@@ -115,6 +118,10 @@ pub fn render(st: &MyDayState, cx: &Cx, p: &mut dyn Painter) {
     if hidden > 0 {
         let more = fill(&cx.tr.tr("my_more"), &[("n", &hidden.to_string())]);
         p.text(MAIN_X, MY_MORE_Y, &more, Font::Small, false);
+    }
+    Graphics {
+        event: Some(first),
+        timeline,
     }
 }
 

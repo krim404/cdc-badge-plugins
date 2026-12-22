@@ -36,8 +36,8 @@ Text messages (`m.text`) only. No media, edits, or message deletion.
 The editors for **Password** and **E2EE key** open empty: a stored value is
 never shown, only replaced.
 
-The room list refreshes every 6 seconds; `[1]` syncs at once and asks the key
-backup again for messages that are still encrypted. Rooms are joined by id or
+The room list refreshes every 6 seconds; `[3] -> Sync now` syncs at once and asks
+the key backup again for messages that are still encrypted. Rooms are joined by id or
 alias via `[3] -> Join room`; `[3] -> New room` creates an encrypted room.
 
 ## E2EE key (recovery key)
@@ -65,7 +65,7 @@ press **Y** to confirm. The key is stored in the secure element (rmem slot
   `GET /room_keys/keys/{roomId}/{sessionId}`), decrypts it with the recovery
   key, and decrypts the message. At most 4 keys are fetched per sync; the rest
   follow on the next syncs, the open room first. Each message asks the backup
-  once (again after `[1]` or a new recovery key). Requires that key backup is
+  once (again after `[3] -> Sync now` or a new recovery key). Requires that key backup is
   enabled on your account and that the sending devices have uploaded their keys
   to it. Messages whose keys are not (yet) in the backup show as `(encrypted)`.
 - **Sending:** the plugin uploads its device keys, creates a Megolm session per
@@ -161,7 +161,8 @@ cargo test -p matrix      # host-side unit tests (parsing, crypto round-trips)
 ## Limitations
 
 - Recovery-key receive relies on the server-side key backup; live messages whose
-  keys are not yet backed up stay encrypted until `[1]` asks the backup again.
+  keys are not yet backed up stay encrypted until `[3] -> Sync now` asks the
+  backup again.
 - No cross-signing or device verification.
 - Received room keys are persisted (sealed) in NVS, so a key is fetched from the
   backup only once. Olm sessions

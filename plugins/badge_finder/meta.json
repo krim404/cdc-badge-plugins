@@ -1,9 +1,9 @@
 {
   "id": "badge_finder",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "krim",
   "icon_bitmap": "010007C019302108410440048002F93E8002400441042108193007C001000000",
-  "host_api_level_min": "0.9",
+  "host_api_level_min": "0.9.3",
   "linear_memory_kb": 192,
   "i18n": {
     "default_language": "en",
@@ -93,6 +93,12 @@
       "hint_brg_abort":    { "en": "[N] Abort" },
       "hint_brg_next":     { "en": "[Y] Next [N] Abort" },
       "hint_brg_done":     { "en": "[Y] Again [N] Back" },
+      "a11y_code":         { "en": "Code" },
+      "a11y_strength":     { "en": "Signal strength {} of 100" },
+      "a11y_warmer":       { "en": "warmer" },
+      "a11y_colder":       { "en": "colder" },
+      "a11y_steady":       { "en": "unchanged" },
+      "a11y_sector":       { "en": "Marked sector: {}" },
       "help_body":         { "en": "Find me makes your badge findable until you stop it (N) or leave the plugin; key 0 switches the backlight off and on. It is public: anyone nearby sees your name and code and can measure how close they are.\n\nTo find someone, pick their code under \"Find me nearby\" or enter it. Your badge then measures the distance over WiFi (FTM). A badge without Find me is found by its Bluetooth signal; key 0 asks it to start Find me.\n\nThe bar fills as you get closer; a flame means warmer, a snowflake colder, = unchanged. No distances are shown, only how close you are.\n\nBearing (key 5): hold the badge at your chest and turn right in 8 steps of 45°. Your body blocks the signal from behind, so the strongest direction points to the other badge." }
     }
   },

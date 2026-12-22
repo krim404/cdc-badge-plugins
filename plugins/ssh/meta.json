@@ -1,9 +1,9 @@
 {
   "id": "ssh",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "krim",
   "icon_bitmap": "00007FFE4002400248024402420244024802400240F2400240027FFE00000000",
-  "host_api_level_min": "0.9",
+  "host_api_level_min": "0.9.3",
   "linear_memory_kb": 1024,
   "i18n": {
     "default_language": "en",
@@ -144,6 +144,12 @@
       },
       "hint_key": {
         "en": "N Back"
+      },
+      "a11y_fingerprint": {
+        "en": "Fingerprint"
+      },
+      "a11y_key_qr": {
+        "en": "Public key, as a QR code"
       },
       "prompt_login": {
         "en": "Login with"

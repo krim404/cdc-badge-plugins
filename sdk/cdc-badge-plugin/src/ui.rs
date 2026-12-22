@@ -16,7 +16,7 @@
 //! context-menu item labels, which are cut before it.
 
 use crate::ffi::{self, UiItem};
-use crate::{check, cstring, optional, Error, Result};
+use crate::{check, cstring, describe, optional, Error, Result};
 use alloc::ffi::CString;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -186,6 +186,33 @@ impl Items {
     }
 }
 
+/// \brief Speech output texts of list rows, set once the list is shown.
+///
+/// `set` is set by the first text only, so a plugin without such texts
+/// does not import `host_ui_set_list_item_alt`.
+#[derive(Default)]
+struct ItemAlts {
+    /// (row, text)
+    texts: Vec<(usize, String)>,
+    set: Option<fn(&ItemAlts) -> Result<()>>,
+}
+
+impl ItemAlts {
+    /// Set the texts on the plugin's top list.
+    fn apply(&self) -> Result<()> {
+        self.set.map_or(Ok(()), |set| set(self))
+    }
+}
+
+/// \brief [`describe::item_alt`] for each text of `alts`.
+fn set_item_alts(alts: &ItemAlts) -> Result<()> {
+    for (row, text) in &alts.texts {
+        let row = u16::try_from(*row).map_err(|_| Error::InvalidArg)?;
+        describe::item_alt(row, text)?;
+    }
+    Ok(())
+}
+
 /// \brief Builder for a scrollable list view.
 ///
 /// Items are added with `item()` and the list is pushed with `push()`.
@@ -196,6 +223,7 @@ impl Items {
 pub struct ListBuilder {
     title: Result<CString>,
     items: Items,
+    alts: ItemAlts,
     select_action: u32,
     menu_action: u32,
 }
@@ -207,6 +235,7 @@ impl ListBuilder {
         Self {
             title: cstring(title),
             items: Items::default(),
+            alts: ItemAlts::default(),
             select_action: 0,
             menu_action: 0,
         }
@@ -239,12 +268,27 @@ impl ListBuilder {
         self
     }
 
+    /// \brief Set what speech output says for the icon of the item added
+    ///        last, e.g. "unread", in place of the firmware's text for that
+    ///        icon; `""` says nothing for it. `push()` and `replace()` set it
+    ///        with [`describe::item_alt`] once the list is shown, so they
+    ///        need host API level 0.9.3 then.
+    /// \param text Text already translated ([`crate::i18n::tr_key`]).
+    pub fn alt(mut self, text: &str) -> Self {
+        if let Some(row) = self.items.items.len().checked_sub(1) {
+            self.alts.texts.push((row, String::from(text)));
+            self.alts.set = Some(set_item_alts);
+        }
+        self
+    }
+
     /// \brief Hand the list to the host. Consumes the builder.
     pub fn push(self) -> Result<()> {
         let (title, items, count) = self.items.raw(&self.title)?;
         check(unsafe {
             ffi::host_ui_push_list(title, items, count, self.select_action, self.menu_action)
-        })
+        })?;
+        self.alts.apply()
     }
 
     /// \brief Replace the plugin's currently-top list (if any) with this one.
@@ -256,7 +300,8 @@ impl ListBuilder {
         let (title, items, count) = self.items.raw(&self.title)?;
         check(unsafe {
             ffi::host_ui_replace_list(title, items, count, self.select_action, self.menu_action)
-        })
+        })?;
+        self.alts.apply()
     }
 }
 

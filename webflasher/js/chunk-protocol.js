@@ -1,5 +1,8 @@
 // Plugin upload protocol over the badge's USB-CDC console.
 //
+//   > VERSION                             (needs no AUTH)
+//   < Firmware: <version>
+//   < API level: <MAJOR.MINOR[.PATCH]>
 //   > AUTH <pin>                          (only if FEATURE_SECURE_SERIAL)
 //   < OK: Authenticated
 //   > PLUGIN UPLOAD[_META|_LANG] <id> <size> <crc32_hex>
@@ -16,6 +19,10 @@ const CHUNK_SIZE = 4096;   // raw bytes per write; chosen for fast progress refr
 const READY_TIMEOUT_MS = 5000;
 const OK_TIMEOUT_MS    = 30000;
 const AUTH_TIMEOUT_MS  = 5000;
+const VERSION_TIMEOUT_MS = 3000;
+// Replies to a refused manifest upload; the rejected one carries the reason.
+const MANIFEST_INVALID  = "ERR manifest_invalid";
+const MANIFEST_REJECTED = "ERR manifest_rejected";
 // The firmware's plugin id rule (PluginId.h). The id goes into a command line,
 // so anything else is refused before a byte is sent.
 const PLUGIN_ID_RE = /^[a-z][a-z0-9_]{1,31}$/;
@@ -107,10 +114,36 @@ async function uploadFile(link, command, data, onProgress = () => {}) {
   }
 
   const fin = await waitFor(link, ["OK", "ERR"], OK_TIMEOUT_MS);
+  if (fin && fin.startsWith(MANIFEST_INVALID)) {
+    throw new Error("the badge rejected the manifest: it is not a valid manifest");
+  }
+  if (fin && fin.startsWith(MANIFEST_REJECTED)) {
+    throw new Error(`the badge rejected the manifest: ${fin.slice(MANIFEST_REJECTED.length).trim()}`);
+  }
   if (!fin || !fin.startsWith("OK")) {
     throw new Error(`upload not finalised: ${fin}`);
   }
   return fin;
+}
+
+// Value of a "Key: value" reply line.
+function lineValue(line) {
+  return line.slice(line.indexOf(":") + 1).trim();
+}
+
+/**
+ * Read the badge's firmware version and plugin API level with VERSION, which
+ * needs no AUTH. Returns { firmware, apiLevel }; both are null on a firmware
+ * without the VERSION command (before 0.7.3), and every firmware with it
+ * prints both lines.
+ */
+export async function readVersion(link) {
+  link.clearInput();
+  await link.writeLine("VERSION");
+  const fw = await waitFor(link, ["Firmware:", "ERROR"], VERSION_TIMEOUT_MS);
+  if (!fw || fw.startsWith("ERROR")) return { firmware: null, apiLevel: null };
+  const api = await waitFor(link, ["API level:"], VERSION_TIMEOUT_MS);
+  return { firmware: lineValue(fw), apiLevel: api ? lineValue(api) : null };
 }
 
 /**

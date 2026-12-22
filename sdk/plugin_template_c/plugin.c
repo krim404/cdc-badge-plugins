@@ -8,6 +8,7 @@
 
 uint16_t plugin_required_api_major(void) { return HOST_API_LEVEL_MAJOR; }
 uint16_t plugin_required_api_minor(void) { return HOST_API_LEVEL_MINOR; }
+uint16_t plugin_required_api_patch(void) { return HOST_API_LEVEL_PATCH; }
 
 int plugin_init  (void) { return 0; }
 int plugin_deinit(void) { return 0; }

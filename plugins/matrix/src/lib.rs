@@ -51,7 +51,6 @@ const TAG: &str = "matrix";
 // ASCII codes the EventBus reports in `user_data` for the keypad.
 const KEY_Y: u32 = b'Y' as u32;
 const KEY_N: u32 = b'N' as u32;
-const KEY_SYNC: u32 = b'1' as u32;
 const KEY_UP: u32 = b'2' as u32;
 const KEY_DOWN: u32 = b'8' as u32;
 const KEY_MENU: u32 = b'3' as u32;
@@ -914,6 +913,11 @@ fn ctx_pick(item: u32) -> Result<()> {
             set_view(View::Composing);
         }
         CTX_ACCEPT => accept_invite()?,
+        CTX_SYNC => {
+            retry_backup_keys();
+            sync_now(false);
+            render_rooms()?;
+        }
         CTX_REJECT => {
             let id = MENU_TARGET.borrow().clone();
             if let Some(id) = id {
@@ -1607,20 +1611,13 @@ fn show_open_chat() -> Result<()> {
 }
 
 /// EventBus key handler (delivered for every key press). The chat canvas owns
-/// its own keys via [`chat_key`], so this only drives the room list sync and the
-/// host-popped System back transition. Input-view cancels (reply T9, system
-/// field editors) arrive as their `*_DONE` action with `user_data = 0`, not here.
+/// its own keys via [`chat_key`], so this only drives the host-popped System
+/// back transition. Input-view cancels (reply T9, system field editors) arrive
+/// as their `*_DONE` action with `user_data = 0`, not here.
 fn key_event(key: u32) -> Result<()> {
-    let view = *VIEW.borrow();
-    match (key, view) {
-        // The host pops the system list on N back to the room list.
-        (KEY_N, View::System) => set_view(View::RoomList),
-        (KEY_SYNC, View::RoomList) => {
-            retry_backup_keys();
-            sync_now(false);
-            render_rooms()?;
-        }
-        _ => {}
+    // The host pops the system list on N back to the room list.
+    if let (KEY_N, View::System) = (key, *VIEW.borrow()) {
+        set_view(View::RoomList);
     }
     Ok(())
 }

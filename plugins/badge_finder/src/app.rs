@@ -24,18 +24,18 @@ use crate::scan::{printable, ApSighting, BadgeSighting, Nearby};
 use crate::sched::Every;
 use crate::seek::{Ap, FtmSchedule, Peer, Signal, Source, Target, FTM_FRAMES, WAIT_MS};
 use crate::strings::{fill, Tr};
-use crate::view_bearing::BearingData;
+use crate::view_bearing::{sector_alt, BearingData};
 use crate::view_findme::FindMeData;
 use crate::view_home::HomeData;
-use crate::view_seek::{failure_key, SeekData, WaitData};
+use crate::view_seek::{failure_key, seek_alt, SeekData, WaitData};
 use crate::widgets::code_str;
 use crate::{view_bearing, view_findme, view_home, view_seek};
 use alloc::string::String;
 use alloc::vec::Vec;
 use cdc_badge_plugin::msg::SendStatus;
 use cdc_badge_plugin::{
-    ble, canvas, display, i18n, log, msg, nvs, plugin_main, random, time, ui, wifi, PluginCell,
-    Result,
+    ble, canvas, describe, display, i18n, log, msg, nvs, plugin_main, random, time, ui, wifi,
+    PluginCell, Result,
 };
 
 plugin_main!();
@@ -251,6 +251,8 @@ struct App {
     /// Another view covers the canvas; drawing waits.
     modal: bool,
     pending_nonce: Option<[u8; NONCE_LEN]>,
+    /// Spelled code and alt text last committed for the canvas.
+    described: describe::Committed<(Option<Code>, Option<String>)>,
 }
 
 static APP: PluginCell<Option<App>> = PluginCell::new(None);
@@ -358,6 +360,7 @@ impl App {
             frame: Frame::default(),
             modal: false,
             pending_nonce: None,
+            described: describe::Committed::new(),
         }
     }
 
@@ -1066,6 +1069,51 @@ impl App {
         self.frame.partials = if full { 0 } else { self.frame.partials + 1 };
         self.frame.full_next = false;
         self.frame.shown = Some(frame);
+        self.describe(now);
+    }
+
+    /// \brief Speech output for the screen just drawn: the code of the
+    /// find-me and waiting screens is spelled, the seek screen reads its
+    /// strength bar and trend icon as alt text, the bearing screen the
+    /// sector its rose marks, the other screens their drawn text alone.
+    fn describe(&mut self, now: u64) {
+        let mut code = None;
+        let mut alt = None;
+        match self.screen {
+            Screen::Home => {}
+            Screen::FindMe => code = self.findme.as_ref().map(|f| f.model.code),
+            Screen::Seek => match self.seek.as_ref() {
+                Some(s) if matches!(s.phase, Phase::Waiting { .. }) => code = s.target.code,
+                Some(s) if s.bearing.is_none() => {
+                    alt = Some(seek_alt(s.signal.score(now), s.signal.trend(now), &SdkTr));
+                }
+                Some(s) => {
+                    alt = s
+                        .bearing
+                        .as_ref()
+                        .and_then(|b| b.step().marked_slot())
+                        .map(|slot| sector_alt(slot, &SdkTr));
+                }
+                None => {}
+            },
+        }
+        let amended = self.described.commit((code, alt), |(code, alt)| {
+            describe::amend(|edit| {
+                if let Some(code) = code {
+                    let label = i18n::tr_key("a11y_code");
+                    let chars = Some(code_str(code));
+                    edit.spell(
+                        describe::Part::Value,
+                        chars,
+                        label,
+                        0,
+                        describe::Spell::Text,
+                    )?;
+                }
+                edit.alt(alt.as_deref())
+            })
+        });
+        log::if_err(TAG, amended);
     }
 
     // --- Actions -----------------------------------------------------------

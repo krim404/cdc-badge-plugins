@@ -42,7 +42,9 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use cdc_badge_plugin::{anim, canvas, event, log, plugin_main, sprite, ui, PluginCell, Result};
+use cdc_badge_plugin::{
+    anim, canvas, describe, event, i18n, log, plugin_main, sprite, ui, PluginCell, Result,
+};
 
 plugin_main!();
 
@@ -58,6 +60,20 @@ const K_Y: u32 = b'Y' as u32;
 const K_N: u32 = b'N' as u32;
 
 const PAGE_COUNT: u32 = 11;
+/// i18n key of the alt text of each page.
+const PAGE_ALTS: [&str; PAGE_COUNT as usize] = [
+    "a11y_page_0",
+    "a11y_page_1",
+    "a11y_page_2",
+    "a11y_page_3",
+    "a11y_page_4",
+    "a11y_page_5",
+    "a11y_page_6",
+    "a11y_page_7",
+    "a11y_page_8",
+    "a11y_page_9",
+    "a11y_page_10",
+];
 
 // Header row: the firmware frames every plugin view with a 1 px border, so
 // header text starts one pixel inside it.
@@ -864,10 +880,18 @@ fn draw(page: u32) -> Result<()> {
         _ => page_frames(w)?,
     }
     canvas::commit(true)?;
+    describe_page(page);
     if page == PAGE_FRAMES {
         pulse()?;
     }
     Ok(())
+}
+
+/// \brief Speech output reads the page's drawn text and, as alt text, what
+///        its graphics show.
+fn describe_page(page: u32) {
+    let alt = PAGE_ALTS.get(page as usize).map(|key| i18n::tr_key(key));
+    log::if_err(TAG, describe::set_alt(alt));
 }
 
 /// Open the single canvas view and draw the first page.

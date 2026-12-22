@@ -1,9 +1,9 @@
 {
   "id": "home_assistant",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "krim",
   "icon_bitmap": "018002400420081011882244424281814082589A64A664A65ABA41C240827FFE",
-  "host_api_level_min": "0.9",
+  "host_api_level_min": "0.9.3",
   "linear_memory_kb": 768,
   "i18n": {
     "default_language": "en",
@@ -72,7 +72,16 @@
       "token_set": { "en": "set" },
       "token_title": { "en": "HA API token" },
       "unsupported": { "en": "Unsupported entity" },
-      "url_saved": { "en": "URL saved" }
+      "url_saved": { "en": "URL saved" },
+      "a11y_fav": { "en": "favorite" },
+      "a11y_mode": { "en": "Active mode: {mode}" },
+      "a11y_runnable": { "en": "run" },
+      "a11y_unavailable": { "en": "unavailable" },
+      "a11y_on": { "en": "on" },
+      "a11y_off": { "en": "off" },
+      "a11y_open": { "en": "open" },
+      "a11y_closed": { "en": "closed" },
+      "a11y_unknown": { "en": "unknown" }
     }
   },
   "capabilities": {

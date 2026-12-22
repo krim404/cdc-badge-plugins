@@ -25,6 +25,18 @@ pub enum Step {
     Done,
 }
 
+impl Step {
+    /// \brief The direction the user faces or turns to next, marked on the
+    ///        rose: the one being measured, else the next after a measured one.
+    pub fn marked_slot(self) -> Option<usize> {
+        match self {
+            Step::Collecting { slot, .. } => Some(slot),
+            Step::Turn { slot } => Some(slot + 1),
+            Step::Intro | Step::Done => None,
+        }
+    }
+}
+
 /// \brief How reliable the found direction is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Confidence {
@@ -222,5 +234,20 @@ mod tests {
         assert_eq!(direction_key(0), "dir_ahead");
         assert_eq!(direction_key(3), "dir_behind_right");
         assert_eq!(direction_key(7), "dir_ahead_left");
+    }
+
+    #[test]
+    fn the_rose_marks_the_measured_then_the_next_direction() {
+        assert_eq!(Step::Intro.marked_slot(), None);
+        assert_eq!(
+            Step::Collecting {
+                slot: 2,
+                since_ms: 0
+            }
+            .marked_slot(),
+            Some(2)
+        );
+        assert_eq!(Step::Turn { slot: 2 }.marked_slot(), Some(3));
+        assert_eq!(Step::Done.marked_slot(), None);
     }
 }

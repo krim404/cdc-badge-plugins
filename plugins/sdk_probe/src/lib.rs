@@ -50,7 +50,7 @@ use alloc::string::String;
 // the host API (`time`, `power`, `nvs`, ...). `plugin_main!` is a macro that
 // wires up the boilerplate the firmware expects.
 use cdc_badge_plugin::{
-    ble, canvas, cmd, crypto, display, event, feature, fs, gpio, http, i18n, i2c, image,
+    ble, canvas, cmd, crypto, describe, display, event, feature, fs, gpio, http, i18n, i2c, image,
     key_access, keypad, lifecycle, lockscreen, log, net, nvs, pixel_strip, plugin_main, power, qr,
     random, rmem, sao, secure_element, socket, spi, surface, sysinfo, time, uart, ui, usb, vcard,
     wifi, Error, PluginCell,
@@ -1750,6 +1750,7 @@ fn probe_ui() {
         .on_menu(4302)
         .item("Item A", 1, ui::UI_ICON_BULLET)
         .item("Item B", 2, ui::UI_ICON_BULLET)
+        .alt("probe item alt")
         .push();
     line(&format!("ui::ListBuilder::push = {:?}", list));
     if list.is_ok() {
@@ -1769,6 +1770,10 @@ fn probe_ui() {
         line(&format!(
             "ui::insert_list_item = {:?}",
             ui::insert_list_item(1, "Item Ins", 3, ui::UI_ICON_BULLET)
+        ));
+        line(&format!(
+            "describe::item_alt = {:?}",
+            describe::item_alt(0, "probe alt")
         ));
         line(&format!(
             "ui::remove_list_item = {:?}",
@@ -1866,6 +1871,25 @@ fn probe_ui() {
     ));
     line(&format!("ui::wink = {:?}", ui::wink(1, 60)));
     line(&format!("ui::repaint = {:?}", ui::repaint()));
+
+    // Speech output description of the plugin's top view, and an announcement.
+    let amended = describe::amend(|edit| {
+        line(&format!("describe::lines = {}", edit.lines()));
+        line(&format!(
+            "describe::get = {:?}",
+            edit.get(describe::Part::Text)
+        ));
+        line(&format!(
+            "describe::get keys = {:?}",
+            edit.get(describe::Part::Keys)
+        ));
+        edit.alt("SDK probe")
+    });
+    line(&format!("describe::amend = {:?}", amended));
+    line(&format!(
+        "describe::announce = {:?}",
+        describe::announce("SDK probe")
+    ));
 
     // Return to the plugin's root view.
     line(&format!("ui::pop_to_plugin = {:?}", ui::pop_to_plugin()));

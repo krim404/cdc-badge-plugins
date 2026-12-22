@@ -27,7 +27,12 @@ pub mod test_support {
     impl Tr for KeyTr {
         fn tr<'a>(&'a self, key: &'a str) -> &'a str {
             match key {
-                "waiting_for" | "looking_for" | "seconds_left" | "wait_hint_delivered" => "{}",
+                "waiting_for"
+                | "looking_for"
+                | "seconds_left"
+                | "wait_hint_delivered"
+                | "a11y_strength"
+                | "a11y_sector" => "{}",
                 _ => key,
             }
         }

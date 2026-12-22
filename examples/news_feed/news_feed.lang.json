@@ -8,7 +8,8 @@
       "fetch_failed": "(Abruf fehlgeschlagen)",
       "no_entries": "(keine Eintraege)",
       "feed_url": "Feed-URL",
-      "hint_main": "[Y] Lesen [1] Neuladen [3] URL [N] Zurueck"
+      "menu_reload": "Neu laden",
+      "hint_main": "[Y] Lesen [3] Menue [N] Zurueck"
     }
   }
 }
