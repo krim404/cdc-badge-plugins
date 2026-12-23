@@ -49,3 +49,20 @@ jobs:
             --title "host_api.h drift detected against cdc-badge-os" \
             --label "host-api-drift" \
             --body "The canonical sdk/host_api.h in this repo has drifted from the upstream firmware header in cdc-badge-os. See workflow run for the diff. Reconcile manually and update both repos."
+
+      - name: Close resolved drift issue
+        if: steps.diff.outputs.drift == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          numbers=$(gh issue list --label "host-api-drift" --state open --json number --jq '.[].number')
+          for number in $numbers; do
+            gh issue close "$number" --comment "Headers are in sync again."
+          done
+
+      - name: Fail on drift
+        if: steps.diff.outputs.drift == 'true'
+        run: |
+          echo "::error::sdk/host_api.h differs from the firmware header"
+          exit 1
