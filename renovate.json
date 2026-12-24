@@ -13,6 +13,13 @@
         "digest"
       ],
       "automerge": false
+    },
+    {
+      "description": "Vendored upstream sources are updated as a whole, never dependency by dependency.",
+      "matchFileNames": [
+        "third_party/**"
+      ],
+      "enabled": false
     }
   ]
 }
