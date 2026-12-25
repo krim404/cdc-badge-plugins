@@ -1,6 +1,6 @@
 {
   "id": "grove_led",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "krim",
   "icon_bitmap": "0000240018000000FFFF00007A8A7BD47A8A7BD40000FFFF0000000000000000",
   "host_api_level_min": "0.9",
@@ -26,7 +26,8 @@
       "effect_blink":     { "en": "Blink" },
       "effect_breathing": { "en": "Breathing" },
       "effect_random":    { "en": "Random" },
-      "effect_cpuload":   { "en": "CPU Load" }
+      "effect_cpuload":   { "en": "CPU Load" },
+      "effect_rider":     { "en": "Rider" }
     }
   },
   "capabilities": {

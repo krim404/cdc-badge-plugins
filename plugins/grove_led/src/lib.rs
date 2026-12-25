@@ -41,8 +41,15 @@ const NVS_G: &str = "color_g";
 const NVS_B: &str = "color_b";
 const NVS_EFFECT: &str = "effect";
 const NVS_SPEED: &str = "speed";
+const NVS_RIDER_RGB: &str = "rider_rgb";
 
 const DEFAULT_SPEED: u8 = 50;
+const DEFAULT_RIDER_RGB: u32 = 0xFF0000;
+
+/// Rider: duration of one end-to-end sweep at full speed, and the time
+/// added per percent below it.
+const SWEEP_MIN_MS: u64 = 300;
+const SWEEP_MS_PER_PERCENT: u64 = 20;
 
 const ACT_TOP_SELECT: u32 = 1;
 const ACT_COUNT_SAVE: u32 = 2;
@@ -69,6 +76,7 @@ enum Effect {
     Breathing = 3,
     Random = 4,
     CpuLoad = 5,
+    Rider = 6,
 }
 
 impl Effect {
@@ -79,6 +87,7 @@ impl Effect {
             3 => Effect::Breathing,
             4 => Effect::Random,
             5 => Effect::CpuLoad,
+            6 => Effect::Rider,
             _ => Effect::Rainbow,
         }
     }
@@ -95,6 +104,8 @@ struct Settings {
     b: u8,
     effect: Effect,
     speed: u8,
+    /// Colour of the Rider effect as 0xRRGGBB, separate from `r`, `g`, `b`.
+    rider_rgb: u32,
 }
 
 impl Settings {
@@ -108,6 +119,7 @@ impl Settings {
             b: 255,
             effect: Effect::Rainbow,
             speed: DEFAULT_SPEED,
+            rider_rgb: DEFAULT_RIDER_RGB,
         }
     }
 
@@ -183,6 +195,9 @@ fn load_state(cfg: &mut Settings) -> Result<()> {
     if let Some(v) = nvs::get_u32(NVS_SPEED)? {
         cfg.speed = (v as u8).clamp(1, 100);
     }
+    if let Some(v) = nvs::get_u32(NVS_RIDER_RGB)? {
+        cfg.rider_rgb = v;
+    }
     Ok(())
 }
 
@@ -226,6 +241,11 @@ fn random_interval(speed: u8) -> u64 {
     ((101 - speed as u64) * 6).max(1)
 }
 
+/// \brief Milliseconds the Rider light takes from one end to the other.
+fn sweep_ms(speed: u8) -> u64 {
+    SWEEP_MIN_MS + 100u64.saturating_sub(speed as u64) * SWEEP_MS_PER_PERCENT
+}
+
 /// \brief xorshift64 step. `state` must be non-zero.
 fn xorshift64(state: &mut u64) -> u64 {
     let mut x = *state;
@@ -244,6 +264,11 @@ fn clamp_count(v: u8) -> u8 {
     } else {
         v
     }
+}
+
+/// \brief Split a packed 0xRRGGBB colour into red, green and blue.
+fn unpack_rgb(rgb: u32) -> (u8, u8, u8) {
+    ((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
 // --- Pixel rendering ------------------------------------------------------
@@ -279,6 +304,25 @@ fn breath_curve(phase: u8) -> u8 {
     } else {
         (255 - phase).saturating_mul(2)
     }
+}
+
+/// \brief Afterglow of one pixel under a light bouncing between the strip ends.
+/// \param i         Pixel index, below `lit`.
+/// \param lit       Number of pixels the light travels over.
+/// \param uptime_ms Current uptime in milliseconds.
+/// \param sweep     Duration of one end-to-end sweep in milliseconds.
+/// \return 255 as the light passes the pixel, fading quadratically to 0.
+fn afterglow(i: u16, lit: u16, uptime_ms: u64, sweep: u64) -> u8 {
+    let steps = (lit as u64).saturating_sub(1).max(1);
+    let period = 2 * sweep;
+    let now = uptime_ms % period;
+    // The light passes each pixel once on the way out and once on the way back.
+    let out = i as u64 * sweep / steps;
+    let age = ((now + period - out) % period).min((now + out) % period);
+    // One pixel step longer than the visible trail, so short strips never go dark.
+    let fade = sweep / steps + sweep / 3;
+    let left = fade.saturating_sub(age);
+    (255 * left * left / (fade * fade)) as u8
 }
 
 /// \brief Set the first `lit` pixels to `color(index)` and every further pixel
@@ -369,6 +413,16 @@ fn render_frame(uptime_ms: u64) -> Result<()> {
                 }
             })?;
         }
+        Effect::Rider => {
+            let sweep = sweep_ms(cfg.speed);
+            let (r, g, b) = unpack_rgb(cfg.rider_rgb);
+            paint(lit, strip_len, |i| {
+                let glow = afterglow(i, lit, uptime_ms, sweep);
+                let level = apply_brightness(glow, cfg.brightness);
+                let scaled = |c| apply_brightness(c, level);
+                (scaled(r), scaled(g), scaled(b))
+            })?;
+        }
     }
     ANIM.set(anim);
     pixel_strip::refresh()
@@ -457,9 +511,16 @@ fn show_bright_slider() -> Result<()> {
         .push()
 }
 
+/// \brief Pick the Rider colour while that effect is selected, else the colour
+///        shared by the other effects.
 fn show_color_picker() -> Result<()> {
     let cfg = SETTINGS.get();
-    ui::push_color_picker(cfg.r, cfg.g, cfg.b, ACT_COLOR_SAVE)
+    let (r, g, b) = if cfg.effect == Effect::Rider {
+        unpack_rgb(cfg.rider_rgb)
+    } else {
+        (cfg.r, cfg.g, cfg.b)
+    };
+    ui::push_color_picker(r, g, b, ACT_COLOR_SAVE)
 }
 
 fn show_effect_menu() -> Result<()> {
@@ -471,6 +532,7 @@ fn show_effect_menu() -> Result<()> {
         .item(i18n::tr_key("effect_breathing"), 3, ui::UI_ICON_UPDOWN)
         .item(i18n::tr_key("effect_random"), 4, ui::UI_ICON_ALERT)
         .item(i18n::tr_key("effect_cpuload"), 5, ui::UI_ICON_BAR)
+        .item(i18n::tr_key("effect_rider"), 6, ui::UI_ICON_LEFTRIGHT)
         .push()
 }
 
@@ -634,11 +696,14 @@ fn on_action(action_id: u32, idx: u32) -> Result<()> {
         ACT_COLOR_SAVE => {
             if let Some(packed) = ui::consume_input_int()? {
                 let p = packed as u32;
+                if SETTINGS.get().effect == Effect::Rider {
+                    SETTINGS.borrow_mut().rider_rgb = p;
+                    nvs::set_u32(NVS_RIDER_RGB, p)?;
+                    return toast_saved();
+                }
                 let cfg = {
                     let mut cfg = SETTINGS.borrow_mut();
-                    cfg.r = ((p >> 16) & 0xFF) as u8;
-                    cfg.g = ((p >> 8) & 0xFF) as u8;
-                    cfg.b = (p & 0xFF) as u8;
+                    (cfg.r, cfg.g, cfg.b) = unpack_rgb(p);
                     cfg.effect = Effect::Static;
                     *cfg
                 };

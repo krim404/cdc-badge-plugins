@@ -14,7 +14,8 @@
       "effect_blink": "Blinken",
       "effect_breathing": "Atmen",
       "effect_random": "Zufall",
-      "effect_cpuload": "CPU-Last"
+      "effect_cpuload": "CPU-Last",
+      "effect_rider": "Rider"
     }
   }
 }
