@@ -61,8 +61,8 @@ impl Request {
     }
 
     /// \brief Set the request body.
-    /// \param body Raw bytes to send; the Content-Length header is added
-    ///             automatically by the host.
+    /// \param body Raw bytes to send, at most 1 MiB; the Content-Length header
+    ///             is added automatically by the host.
     /// \return `Ok(())` on success, `Err` on failure.
     pub fn body(&self, body: &[u8]) -> Result<()> {
         check(unsafe { ffi::host_http_set_body(self.handle, crate::slice_ptr(body), body.len()) })
