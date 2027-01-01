@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "translations": {
+    "de": {
+      "meta.name": "C3 Countdown",
+      "meta.description": "Großer Tages-Countdown für die nächsten oder gerade laufenden Termine des CCC-Kalenders: funktioniert offline aus dem Zwischenspeicher, aktualisiert über WLAN im Hintergrund, erinnert mit Weckern vor Terminbeginn, mit Terminliste und Detailansicht.",
+      "title": "C3 Countdown",
+      "menu_title": "Einstellungen",
+      "list_title": "Termine",
+      "detail_title": "Termin",
+
+      "to_go": "bis dahin",
+      "left": "übrig",
+      "day": "Tag",
+      "days": "Tage",
+      "ends": "endet {date}",
+      "clock_not_set": "Uhr nicht gestellt",
+      "no_events": "Keine Termine gespeichert",
+      "no_upcoming": "Keine anstehenden Termine",
+      "syncing": "Aktualisiere...",
+      "stale": "Veraltet",
+      "more": "+{n} weitere",
+      "current": "aktuell",
+
+      "menu_interval": "Abruf-Intervall",
+      "menu_refresh_now": "Jetzt aktualisieren",
+      "menu_reminder": "Erinnerung",
+      "lead_off": "Aus",
+      "lead_1d": "1 Tag vorher",
+      "lead_7d": "7 Tage vorher",
+      "lead_30d": "30 Tage vorher",
+      "iv_12h": "Alle 12 Stunden",
+      "iv_24h": "Alle 24 Stunden",
+      "iv_7d": "Alle 7 Tage",
+      "iv_30d": "Alle 30 Tage",
+      "iv_never": "Nie",
+
+      "detail_dates": "Datum",
+      "detail_location": "Ort",
+      "detail_url": "Link",
+
+      "err_wifi": "WLAN fehlgeschlagen",
+      "err_http": "Abruf fehlgeschlagen",
+      "err_parse": "Feed nicht lesbar",
+      "err_save": "Speicher voll",
+      "err_unknown": "Aktualisierung fehlgeschlagen",
+      "err_none": "keiner",
+
+      "hint_main": "[Y] Liste [3] Menü [N] Zurück",
+      "hint_list": "[2/8] Blättern [Y] Details [N] Zurück",
+      "hint_detail": "[2/8] Blättern [N] Zurück",
+      "hint_menu": "[2/8] Wählen [Y] Auswahl [N] Zurück"
+    }
+  }
+}

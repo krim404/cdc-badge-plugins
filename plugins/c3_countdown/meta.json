@@ -1,0 +1,72 @@
+{
+  "id": "c3_countdown",
+  "version": "0.1.0",
+  "author": "jitter",
+  "icon": "calendar",
+  "host_api_level_min": "0.9.3",
+  "linear_memory_kb": 384,
+  "i18n": {
+    "default_language": "en",
+    "meta": {
+      "name": { "en": "C3 Countdown" },
+      "description": {
+        "en": "Big day countdown for the next or running events of the CCC calendar: works offline from a cache, refreshes over WiFi in the background, reminds with alarms before events start, with event list and detail view."
+      }
+    },
+    "strings": {
+      "title":             { "en": "C3 Countdown" },
+      "menu_title":        { "en": "Settings" },
+      "list_title":        { "en": "Upcoming" },
+      "detail_title":      { "en": "Event" },
+
+      "to_go":             { "en": "to go" },
+      "left":              { "en": "left" },
+      "day":               { "en": "day" },
+      "days":              { "en": "days" },
+      "ends":              { "en": "ends {date}" },
+      "clock_not_set":     { "en": "Clock not set" },
+      "no_events":         { "en": "No events cached" },
+      "no_upcoming":       { "en": "No upcoming events" },
+      "syncing":           { "en": "Syncing..." },
+      "stale":             { "en": "Stale" },
+      "more":              { "en": "+{n} more" },
+      "current":           { "en": "current" },
+
+      "menu_interval":     { "en": "Refresh interval" },
+      "menu_refresh_now":  { "en": "Refresh now" },
+      "menu_reminder":     { "en": "Reminder" },
+      "lead_off":          { "en": "Off" },
+      "lead_1d":           { "en": "1 day before" },
+      "lead_7d":           { "en": "7 days before" },
+      "lead_30d":          { "en": "30 days before" },
+      "iv_12h":            { "en": "Every 12 hours" },
+      "iv_24h":            { "en": "Every 24 hours" },
+      "iv_7d":             { "en": "Every 7 days" },
+      "iv_30d":            { "en": "Every 30 days" },
+      "iv_never":          { "en": "Never" },
+
+      "detail_dates":      { "en": "Dates" },
+      "detail_location":   { "en": "Location" },
+      "detail_url":        { "en": "Link" },
+
+      "err_wifi":          { "en": "WiFi failed" },
+      "err_http":          { "en": "Fetch failed" },
+      "err_parse":         { "en": "Feed unreadable" },
+      "err_save":          { "en": "Storage full" },
+      "err_unknown":       { "en": "Refresh failed" },
+      "err_none":          { "en": "none" },
+
+      "hint_main":         { "en": "[Y] List [3] Menu [N] Back" },
+      "hint_list":         { "en": "[2/8] Scroll [Y] Details [N] Back" },
+      "hint_detail":       { "en": "[2/8] Scroll [N] Back" },
+      "hint_menu":         { "en": "[2/8] Select [Y] Choose [N] Back" }
+    }
+  },
+  "capabilities": {
+    "wifi": true,
+    "http": true,
+    "background": true,
+    "alarm": true
+  },
+  "prerequisites": {}
+}

@@ -83,6 +83,7 @@ examples but still framed as reference implementations. All of them except
 | `wallet` | `vfat`, `provides` (`wallet_add`) | Shows passes and tickets (`.pkpass`) and scanned codes as drawn cards with their QR, Aztec, PDF417 or Code 128 code; takes codes from `qr_totp` and has commands for `PLUGIN CMD` (see `plugins/wallet/README.md`). |
 | `name_badge` | `prevent_sleep`, `nvs_namespace` | Animated name tag: one line of text with eight rotating e-paper effects. |
 | `snake` | `nvs_namespace` | Snake with animated sprites, 5 speed levels and a high score per level. |
+| `c3_countdown` | `wifi`, `http`, `background` | **C3 Countdown**: big canvas day countdown for the next or currently running events of the [CCC calendar](https://events.ccc.de/calendar/events.ics). Events are cached in NVS, so the countdown still shows offline; a background refresh over WiFi runs on the preset interval (12 h, 24 h, 7 days, 30 days or Never) and on "Refresh now" in the `[3]` menu, releasing WiFi right after the fetch. `[Y]` lists all cached running and upcoming events with details, `[N]` leaves the plugin (stays resident in the background). Serial diagnostics through `PLUGIN CMD c3_countdown` (`status`, `refresh`); see `plugins/c3_countdown/README.md`. |
 | `sdk_probe` | (many) | Serial diagnostic that exercises every SDK binding once. Reference for the full capability surface. |
 
 #### A note on `home_assistant`

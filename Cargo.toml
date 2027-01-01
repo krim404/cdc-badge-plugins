@@ -28,6 +28,7 @@ members = [
     "plugins/wallet",
     "plugins/rfid",
     "plugins/creatures",
+    "plugins/c3_countdown",
 ]
 exclude = [
     "sdk/plugin_template_rust",

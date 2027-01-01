@@ -1,0 +1,520 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Chaos Computer Club//Events//DE
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:38c3@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20251227
+DTEND;TZID=Europe/Berlin:20251231
+SUMMARY:38C3
+LOCATION:CCH Hamburg
+URL:https://events.ccc.de/congress/2025/
+END:VEVENT
+BEGIN:VEVENT
+UID:easterhegg2025@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20250417
+DTEND;TZID=Europe/Berlin:20250422
+SUMMARY:Easterhegg 2025
+LOCATION:Linz
+URL:https://events.ccc.de/easterhegg/2025/
+END:VEVENT
+BEGIN:VEVENT
+UID:gpn23@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20250529
+DTEND;TZID=Europe/Berlin:20250602
+SUMMARY:GPN23
+LOCATION:Karlsruhe
+URL:https://entropia.de/GPN23
+END:VEVENT
+BEGIN:VEVENT
+UID:hip6@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20250619
+DTEND;TZID=Europe/Berlin:20250622
+SUMMARY:Hack im Pott – HIP6
+LOCATION:Essen
+URL:https://hackimpott.de/2025/
+END:VEVENT
+BEGIN:VEVENT
+UID:froscon2025@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20250816
+DTEND;TZID=Europe/Berlin:20250818
+SUMMARY:FrOSCon 2025
+LOCATION:Sankt Augustin
+URL:https://www.froscon.de/
+END:VEVENT
+BEGIN:VEVENT
+UID:yolo2025@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20250919
+DTEND;TZID=Europe/Berlin:20250922
+SUMMARY:YoloCon 2025
+LOCATION:Erlangen
+URL:https://yolocon.de/2025/
+END:VEVENT
+BEGIN:VEVENT
+UID:datenspuren2025@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20251003
+DTEND;TZID=Europe/Berlin:20251006
+SUMMARY:Datenspuren 2025
+LOCATION:Dresden
+URL:https://datenspuren.de/2025/
+END:VEVENT
+BEGIN:VEVENT
+UID:hackover2025@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20251024
+DTEND;TZID=Europe/Berlin:20251027
+SUMMARY:Hackover 2025
+LOCATION:Hannover
+URL:https://hackover.de/2025/
+END:VEVENT
+BEGIN:VEVENT
+UID:chaosaustausch2025@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20251128
+DTEND;TZID=Europe/Berlin:20251201
+SUMMARY:Chaosaustausch Ost 2025
+LOCATION:Leipzig
+URL:https://example.org/cao2025
+END:VEVENT
+BEGIN:VEVENT
+UID:wintercamp2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260116
+DTEND;TZID=Europe/Berlin:20260119
+SUMMARY:Wintercamp 2026
+LOCATION:Bielefeld
+URL:https://example.org/wintercamp2026
+END:VEVENT
+BEGIN:VEVENT
+UID:hip7@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260306
+DTEND;TZID=Europe/Berlin:20260309
+SUMMARY:Hack im Pott – HIP7
+LOCATION:Essen
+URL:https://hackimpott.de/2026/
+END:VEVENT
+BEGIN:VEVENT
+UID:uplink26@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260306
+DTEND;TZID=Europe/Berlin:20260309
+SUMMARY:Uplink 26
+LOCATION:Berlin
+URL:https://example.org/uplink26
+END:VEVENT
+BEGIN:VEVENT
+UID:easterhegg2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260320
+DTEND;TZID=Europe/Berlin:20260323
+SUMMARY:Easterhegg 2026
+LOCATION:Wien
+URL:https://events.ccc.de/easterhegg/2026/
+END:VEVENT
+BEGIN:VEVENT
+UID:gpn24@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260410
+DTEND;TZID=Europe/Berlin:20260413
+SUMMARY:GPN24
+LOCATION:Karlsruhe
+URL:https://entropia.de/GPN24
+END:VEVENT
+BEGIN:VEVENT
+UID:maycontain2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260430
+DTEND;TZID=Europe/Berlin:20260504
+SUMMARY:MayContain 2026
+LOCATION:Dortmund
+URL:https://example.org/maycontain2026
+END:VEVENT
+BEGIN:VEVENT
+UID:hackfest2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260501
+DTEND;TZID=Europe/Berlin:20260504
+SUMMARY:Hackfest Wuppertal 2026
+LOCATION:Wuppertal
+URL:https://example.org/hackfest2026
+END:VEVENT
+BEGIN:VEVENT
+UID:cch2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260515
+DTEND;TZID=Europe/Berlin:20260518
+SUMMARY:Chaos Communication Hessen 2026
+LOCATION:Kassel
+URL:https://example.org/cch2026
+END:VEVENT
+BEGIN:VEVENT
+UID:hackenamMain2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260529
+DTEND;TZID=Europe/Berlin:20260601
+SUMMARY:Hacken am Main 2026
+LOCATION:Frankfurt
+URL:https://example.org/hackenamMain2026
+END:VEVENT
+BEGIN:VEVENT
+UID:petitchaos2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260612
+DTEND;TZID=Europe/Berlin:20260615
+SUMMARY:Petit Chaos 2026
+LOCATION:Luxemburg
+URL:https://example.org/petitchaos2026
+END:VEVENT
+BEGIN:VEVENT
+UID:sommerfest2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260626
+DTEND;TZID=Europe/Berlin:20260629
+SUMMARY:Hackspace Sommerfest 2026
+LOCATION:München
+URL:https://example.org/sommerfest2026
+END:VEVENT
+BEGIN:VEVENT
+UID:camp2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260709
+DTEND;TZID=Europe/Berlin:20260713
+SUMMARY:Camp für digitale Selbstbestimmung 2026
+LOCATION:Mecklenburg
+URL:https://example.org/camp2026
+END:VEVENT
+BEGIN:VEVENT
+UID:emf2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260716
+DTEND;TZID=Europe/Berlin:20260720
+SUMMARY:Electromagnetic Field 2026
+LOCATION:Eastnor
+URL:https://www.emfcamp.org/
+END:VEVENT
+BEGIN:VEVENT
+UID:hackover2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260716
+DTEND;TZID=Europe/Berlin:20260720
+SUMMARY:Hackover 2026
+LOCATION:Hannover
+URL:https://hackover.de/2026/
+END:VEVENT
+BEGIN:VEVENT
+UID:nerdparty2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260807
+DTEND;TZID=Europe/Berlin:20260810
+SUMMARY:Nerdparty 2026
+LOCATION:Köln
+URL:https://example.org/nerdparty2026
+END:VEVENT
+BEGIN:VEVENT
+UID:froscon2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260821
+DTEND;TZID=Europe/Berlin:20260824
+SUMMARY:FrOSCon 2026
+LOCATION:Sankt Augustin
+END:VEVENT
+BEGIN:VEVENT
+UID:allgaeu2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260904
+DTEND;TZID=Europe/Berlin:20260907
+SUMMARY:Chaos im Allgäu 2026
+LOCATION:Kempten
+URL:https://example.org/allgaeu2026
+END:VEVENT
+BEGIN:VEVENT
+UID:fediday2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260911
+DTEND;TZID=Europe/Berlin:20260914
+SUMMARY:FediDay 2026
+LOCATION:Bremen
+URL:https://example.org/fediday2026
+END:VEVENT
+BEGIN:VEVENT
+UID:hacksonthebeach2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260911
+DTEND;TZID=Europe/Berlin:20260914
+SUMMARY:Hacks on the Beach 2026
+LOCATION:Nijmegen
+URL:https://example.org/hotb2026
+END:VEVENT
+BEGIN:VEVENT
+UID:mrmcd2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260911
+DTEND;TZID=Europe/Berlin:20260914
+SUMMARY:MetaRheinMainChaosDays 2026
+LOCATION:Darmstadt
+URL:https://mrmcd.net/2026/
+END:VEVENT
+BEGIN:VEVENT
+UID:datenspuren2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20260925
+DTEND;TZID=Europe/Berlin:20260928
+SUMMARY:Datenspuren 2026
+LOCATION:Dresden
+URL:https://datenspuren.de/2026/
+END:VEVENT
+BEGIN:VEVENT
+UID:interfug2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20261009
+DTEND;TZID=Europe/Berlin:20261012
+SUMMARY:Interfug 2026
+LOCATION:Ingolstadt
+URL:https://interfug.de/2026/
+END:VEVENT
+BEGIN:VEVENT
+UID:mostlyharmless2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20261009
+DTEND;TZID=Europe/Berlin:20261012
+SUMMARY:Mostly Harmless 2026
+LOCATION:Ulm
+URL:https://example.org/mostlyharmless2026
+END:VEVENT
+BEGIN:VEVENT
+UID:dhcp26@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20261030
+DTEND;TZID=Europe/Berlin:20261102
+SUMMARY:DHCP26
+LOCATION:Düsseldorf
+URL:https://example.org/dhcp26
+END:VEVENT
+BEGIN:VEVENT
+UID:fiffkon42@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20261030
+DTEND;TZID=Europe/Berlin:20261102
+SUMMARY:FIfFKon42
+LOCATION:Nürnberg
+URL:https://example.org/fiffkon42
+END:VEVENT
+BEGIN:VEVENT
+UID:hackenkochen2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20261113
+DTEND;TZID=Europe/Berlin:20261116
+SUMMARY:Hacken und Kochen 2026
+LOCATION:Stuttgart
+URL:https://example.org/hackenkochen2026
+END:VEVENT
+BEGIN:VEVENT
+UID:chaokomm2026@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20261127
+DTEND;TZID=Europe/Berlin:20261130
+SUMMARY:Chaos kommuniziert 2026
+LOCATION:Hamburg
+URL:https://example.org/chaokomm2026
+END:VEVENT
+BEGIN:VEVENT
+UID:39c3@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20261227
+DTEND;TZID=Europe/Berlin:20261231
+SUMMARY:39C3
+LOCATION:Hamburg
+URL:https://events.ccc.de/congress/2026/
+END:VEVENT
+BEGIN:VEVENT
+UID:clt2027@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20270320
+DTEND;TZID=Europe/Berlin:20270322
+SUMMARY:Chemnitzer Linux-Tage
+LOCATION:Chemnitz
+URL:https://events.ccc.de/clt/2027
+END:VEVENT
+BEGIN:VEVENT
+UID:tdoh2027@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20270327
+DTEND;TZID=Europe/Berlin:20270329
+SUMMARY:Tag des offenen Hackspace
+LOCATION:Überall
+URL:https://example.org/tdoh2027
+END:VEVENT
+BEGIN:VEVENT
+UID:easterhegg2027@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20270401
+DTEND;TZID=Europe/Berlin:20270405
+SUMMARY:Easterhegg 2027
+LOCATION:Graz
+URL:https://events.ccc.de/easterhegg/2027/
+END:VEVENT
+BEGIN:VEVENT
+UID:gpn25@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20270430
+DTEND;TZID=Europe/Berlin:20270503
+SUMMARY:GPN25
+LOCATION:Karlsruhe
+URL:https://entropia.de/GPN25
+END:VEVENT
+BEGIN:VEVENT
+UID:ccr2027@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20270521
+DTEND;TZID=Europe/Berlin:20270524
+SUMMARY:Chaos Communication Rheinland 2027
+LOCATION:Köln
+URL:https://example.org/ccr2027
+END:VEVENT
+BEGIN:VEVENT
+UID:emf2027@events.ccc.de
+DTSTAMP:20260101T000000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+ORGANIZER;CN=Chaos Computer Club:mailto:events@ccc.de
+DTSTART;TZID=Europe/Berlin:20270715
+DTEND;TZID=Europe/Berlin:20270719
+SUMMARY:Electromagnetic Field 2027
+LOCATION:Eastnor
+URL:https://www.emfcamp.org/
+END:VEVENT
+END:VCALENDAR
